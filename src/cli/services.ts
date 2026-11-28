@@ -3,7 +3,7 @@ import { bridgeHome } from "../codex-sessions";
 import { bridgeAuthHeaders } from "../local-guard";
 import { CONNECTOR_NAME } from "../mcp/identity";
 import { stopProcessTree } from "../platform/process";
-import { assertExclusiveTunnel, configuredTunnelAlias, tunnelClientPath } from "../tunnel-routing";
+import { assertExclusiveTunnel, configuredTunnelAlias, liveTunnelProcesses, splitTunnelOwnership, tunnelClientPath } from "../tunnel-routing";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -284,6 +284,26 @@ export function tunnel(action: string): void {
     if (proc.exitCode !== 0) {
       console.error(`tunel connect exit ${proc.exitCode}`);
       process.exitCode = proc.exitCode || 1;
+    }
+    return;
+  }
+  if (action === "doctor") {
+    // Diagnóstico de unicidad: NO mata nada. Muestra quién posee el tunnel_id y qué duplicado sobra,
+    // con el comando exacto ya verificado para cerrarlo (el operador decide).
+    const local = liveTunnelProcesses();
+    if (local.length === 0) {
+      console.log("  ○ ningún tunnel-client vivo");
+      return;
+    }
+    const { keep, duplicates } = splitTunnelOwnership(local);
+    const fmt = (p: typeof local[number]) => `pid ${p.pid} · ${(p.ageSeconds / 3600).toFixed(1)} h · ppid ${p.ppid}${p.profile ? ` · ${p.profile}` : ""}`;
+    console.log(`  ${local.length === 1 ? "●" : "⚠"} ${local.length} tunnel-client vivo(s) — tunnel_id único esperado: 1`);
+    console.log(`  propietario: ${fmt(keep[0]!)}`);
+    for (const dup of duplicates) console.log(`  duplicado:   ${fmt(dup)}`);
+    if (duplicates.length > 0) {
+      console.log("\n  El duplicado compite por los mismos requests: el catálogo puede anunciar una tool");
+      console.log("  que el backend que responde no tiene. Para cerrarlo (verifica el PID antes):");
+      console.log(`    kill ${duplicates[0]!.pid}    # y su sesión tmux si la tiene`);
     }
     return;
   }
