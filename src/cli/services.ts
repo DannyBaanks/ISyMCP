@@ -116,6 +116,35 @@ export function stopServer(): void {
   }
 }
 
+/**
+ * Espera acotada a que un servicio detached responda.
+ *
+ * Un presupuesto fijo de 5 s (20 x 250 ms) es frágil: en Windows el arranque de `bun run` es lento y
+ * bajo carga el panel tarda más, así que `panel start` devolvía 1 aunque el servicio sí levantara
+ * (fallo de CI windows-host del 2026-11-28, después de mergear #107). En una máquina rápida se
+ * conserva el mismo techo; si el servicio aún no responde, se amplía el margen en vez de declarar un
+ * fallo falso.
+ */
+async function waitForService(
+  up: () => Promise<boolean>,
+  opts: { stepMs?: number; quickTries?: number; slowStepMs?: number; slowTries?: number } = {},
+): Promise<boolean> {
+  const stepMs = opts.stepMs ?? 250;
+  const quickTries = opts.quickTries ?? 20;
+  const slowStepMs = opts.slowStepMs ?? 500;
+  const slowTries = opts.slowTries ?? 40;
+  for (let i = 0; i < quickTries; i++) {
+    await new Promise((r) => setTimeout(r, stepMs));
+    if (await up()) return true;
+  }
+  // Margen extra solo cuando de verdad hace falta (arranque lento), no en el caso normal.
+  for (let i = 0; i < slowTries; i++) {
+    await new Promise((r) => setTimeout(r, slowStepMs));
+    if (await up()) return true;
+  }
+  return false;
+}
+
 export async function panelUp(): Promise<boolean> {
   try {
     // /ready responde sin calcular el estado: preguntar por "/" obligaba al panel a
@@ -142,14 +171,11 @@ export async function startPanelDetached(): Promise<boolean> {
   });
   child.unref();
   writeFileSync(PANEL_PID, `${child.pid}\n`);
-  for (let i = 0; i < 20; i++) {
-    await new Promise((r) => setTimeout(r, 250));
-    if (await panelUp()) {
-      console.log(`panel detached pid=${child.pid} ${PANEL_URL} log=${PANEL_LOG}`);
-      return true;
-    }
+  if (await waitForService(panelUp)) {
+    console.log(`panel detached pid=${child.pid} ${PANEL_URL} log=${PANEL_LOG}`);
+    return true;
   }
-  console.error(`el panel no respondio en 5 s; mira ${PANEL_LOG}`);
+  console.error(`el panel no respondio a tiempo; mira ${PANEL_LOG}`);
   return false;
 }
 
@@ -191,15 +217,12 @@ export async function startMonitorDetached(port = MONITOR_PORT, inboxOnly = fals
   });
   child.unref();
   writeFileSync(MONITOR_PID, `${child.pid}\n`);
-  for (let i = 0; i < 20; i++) {
-    await new Promise((r) => setTimeout(r, 250));
-    if (await monitorUp(port)) {
-      console.log(`monitor continuo detached pid=${child.pid} http://127.0.0.1:${port} log=${MONITOR_LOG}`);
-      console.log("puedes cerrar esta terminal: el monitor seguira corriendo sin cerrarse hasta que ejecutes: isymcp monitor stop");
-      return true;
-    }
+  if (await waitForService(() => monitorUp(port))) {
+    console.log(`monitor continuo detached pid=${child.pid} http://127.0.0.1:${port} log=${MONITOR_LOG}`);
+    console.log("puedes cerrar esta terminal: el monitor seguira corriendo sin cerrarse hasta que ejecutes: isymcp monitor stop");
+    return true;
   }
-  console.error(`el monitor no respondio en 5 s; mira ${MONITOR_LOG}`);
+  console.error(`el monitor no respondio a tiempo; mira ${MONITOR_LOG}`);
   return false;
 }
 
