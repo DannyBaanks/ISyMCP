@@ -279,9 +279,13 @@ function isWindowsAbsolute(p: string): boolean {
  * La comparación es INDEPENDIENTE de la plataforma: `path.resolve`/`relative` del host no reconocen
  * una ruta `C:\...` cuando corre en Linux (y viceversa), lo que hacía que la frontera de la misión
  * fallara abierta en esas mezclas. Aquí se comparan ambas rutas ya normalizadas.
+ *
+ * Una ruta que empieza por `/` se considera ABSOLUTA siempre, aunque el workspace sea de Windows:
+ * no es una ruta relativa a `C:\...`, y tratarla como tal dejaba pasar lecturas de `/tmp` y `/etc`.
  */
 export function isWithinWorkspace(workspaceReal: string, candidatePath: string): boolean {
-  const windows = isWindowsAbsolute(workspaceReal) || isWindowsAbsolute(candidatePath);
+  const posixAbsolute = candidatePath.startsWith("/");
+  const windows = !posixAbsolute && (isWindowsAbsolute(workspaceReal) || isWindowsAbsolute(candidatePath));
   if (windows) {
     const ws = normalizeForCompare(workspaceReal);
     // Relativa a un workspace Windows: se resuelve contra él, no contra el cwd del host.
