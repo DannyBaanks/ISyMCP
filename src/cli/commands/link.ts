@@ -1,16 +1,20 @@
 // src/cli/commands/link.ts — CLI de ISyMCP Link (`munder-link@1` + autoridad compute fail-closed).
-import fs from "node:fs";
+import { spawn } from "node:child_process";
+import fs, { openSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { CliModule } from "../module";
 import { defaultHiveRoot } from "../../hive/manager";
 import { ComputeQueue, createComputeRpcHandler, defaultComputeJobsDir } from "../../compute/queue";
 import { peerAuthority, setPeerComputeAuthority } from "../../link/authority";
-import { acceptPending, call, delegate, forgetPeer, reply, requestPair, trustPeer } from "../../link/client";
+import { computeStart, formatComputeStart } from "../../link/compute-start";
+import { acceptPending, call, delegate, forgetPeer, hello, reply, requestPair, trustPeer } from "../../link/client";
 import { DEFAULT_PORT, prettyFingerprint } from "../../link/crypto";
 import { createDiscoveryResponder, discoverLan, discoverTailscale } from "../../link/discovery";
 import { createLinkServer } from "../../link/server";
 import { defaultLinkDir, importLegacyMunderLink, linkFiles, loadIdentity, loadPeers } from "../../link/store";
 import { CacheStore } from "../../link/cache";
 import { cacheFetch } from "../../link/cache-client";
+import { tunnel, tunnelState } from "../services";
 
 function flagValue(args: string[], flag: string): string | undefined {
   const i = args.indexOf(flag);
@@ -21,6 +25,8 @@ function linkHelp(): void {
   console.log(`isymcp link — Enlace cifrado E2E (munder-link@1) + permiso compute
 
 Uso:
+  isymcp link compute start [<peer>] [--port <n>] [--no-tunnel] [--no-serve] [--no-probe] [--json]
+                                   lo deja todo listo: túnel + link serve + compute allow + sonda remota
   isymcp link serve [--port 47831] [--hive <dir> | --no-hive] [--max-gpu 1] [--max-cpu <n>] [--dir <dir>]
   isymcp link discover
   isymcp link pair <ip[:puerto]> [--accept]
@@ -40,9 +46,31 @@ Uso:
   isymcp link cache gc --max-gb <N>`);
 }
 
+async function linkUp(port: number, dir: string): Promise<boolean> {
+  try {
+    await hello(`127.0.0.1:${port}`, 1200);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function startLinkDetached(port: number, dir: string, root: string): { pid: number } {
+  const logFd = openSync(linkFiles(dir).log, "a");
+  const child = spawn(
+    process.execPath,
+    [join(root, "src", "isymcp.ts"), "link", "serve", "--port", String(port), "--dir", dir],
+    { cwd: root, detached: true, stdio: ["ignore", logFd, logFd] },
+  );
+  child.unref();
+  const pid = child.pid ?? 0;
+  writeFileSync(linkFiles(dir).pid, `${pid}\n`);
+  return { pid };
+}
+
 export const linkModule: CliModule = {
   names: ["link"],
-  async run(sub, rest) {
+  async run(sub, rest, ctx) {
     const dir = flagValue(rest, "--dir") ?? defaultLinkDir();
     if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
       linkHelp();
@@ -279,9 +307,45 @@ export const linkModule: CliModule = {
       }
 
       case "compute": {
-        const [action, peer] = rest;
+        const [action, ...tail] = rest;
+        if (action === "start") {
+          const report = await computeStart({
+            args: tail,
+            dir,
+            deps: {
+              listPeers: () => loadPeers(dir),
+              selfName: () => loadIdentity(dir).name,
+              tunnelState,
+              tunnelConnect: () => {
+                const code = process.exitCode ?? 0;
+                tunnel("connect");
+                process.exitCode = code;
+              },
+              tunnelStop: () => {
+                const code = process.exitCode ?? 0;
+                tunnel("stop");
+                process.exitCode = code;
+              },
+              linkUp,
+              startLink: async (port, d) => startLinkDetached(port, d, ctx.root),
+              setCompute: (officeId, d) => setPeerComputeAuthority(officeId, true, d),
+              probeStatus: async (officeId, d) => {
+                try {
+                  const res = await call<{ peer_authority?: { compute?: boolean } }>(officeId, "status", {}, { dir: d, timeoutMs: 5000 });
+                  return { ok: true, latency_ms: res.latency_ms, remote_compute: res.result?.peer_authority?.compute === true };
+                } catch (error) {
+                  return { ok: false, error: error instanceof Error ? error.message : String(error) };
+                }
+              },
+            },
+          });
+          console.log(formatComputeStart(report, tail.includes("--json")));
+          if (!report.ok) process.exitCode = 1;
+          return;
+        }
+        const peer = tail[0];
         if ((action !== "allow" && action !== "revoke") || !peer) {
-          console.error("Uso: isymcp link compute allow|revoke <peer>");
+          console.error("Uso: isymcp link compute allow|revoke <peer> | start [<peer>] [--no-tunnel] [--no-serve] [--no-probe] [--json]");
           process.exit(2);
         }
         const updated = setPeerComputeAuthority(peer, action === "allow", dir);
