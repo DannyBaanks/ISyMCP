@@ -18,8 +18,22 @@ function makeTmp(prefix: string): string {
   return d;
 }
 
-afterEach(() => {
-  while (cleanupDirs.length) rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+afterEach(async () => {
+  // En Windows un proceso hijo recién lanzado mantiene el directorio tomado unos ms (EBUSY) y el
+  // `rm` sincrónico tiraba el test aunque las aserciones hubieran pasado. Se reintenta con espera,
+  // que es lo que hace falta aquí: el fallo era de limpieza, no de comportamiento.
+  while (cleanupDirs.length) {
+    const dir = cleanupDirs.pop()!;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EBUSY" || attempt === 9) throw err;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  }
 });
 
 describe("CLI + Universal Gateway para hive, link y compute", () => {
@@ -127,9 +141,9 @@ describe("CLI + Universal Gateway para hive, link y compute", () => {
       expect(taint).not.toBeNull();
       expect(taint!.sources.some((s) => s.tool === "compute.status")).toBe(true);
 
-      // 4. Por defecto el taint se registra pero NO bloquea (política 2026-11-28). Lo que se comprueba
-      //    es la DECISIÓN de la puerta, no que el hijo remoto termine bien: un `compute.submit` real
-      //    depende de la plataforma (process.execPath es bun.exe en Windows) y este test no mide eso.
+      // 4. Por defecto el taint se registra pero NO bloquea (política 2026-11-28). Se comprueba la
+      //    DECISIÓN de la puerta, no el éxito del hijo remoto: ese submit real dejaba un proceso vivo
+      //    que en Windows bloqueaba el directorio temporal del afterEach (EBUSY), y aquí no se mide eso.
       const allowedAfterTaint = await submitAction.handler!(
         { peer: pair.peer.office_id, argv: [process.execPath, "-e", "console.log('after-taint')"] },
         "compute.submit",
