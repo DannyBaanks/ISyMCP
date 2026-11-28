@@ -63,15 +63,22 @@ describe("recibos con cwd honesto", () => {
 });
 
 describe("misma identidad de sesión que las tools codex_*", () => {
-  it("SO-04: shell_exec respeta el taint de SU sesión (antes leía el global y se lo saltaba)", async () => {
+  // Por defecto el taint ya no bloquea (2026-11-28). Lo que este test garantiza es el AISLAMIENTO:
+  // shell_exec usa el ámbito de SU sesión, no el global, tanto cuando frena como cuando no.
+  it("SO-04: shell_exec usa el ámbito de SU sesión, no el global", async () => {
     runWithTaintScope("session:gpt", () => markTainted("github.issues", "o/r"));
+    // Sin gate: la sesión contaminada trabaja igual con su permiso general.
+    const free = await runWithTaintScope("session:gpt", () => executeShellCommand({ command: "echo hola", cwd: workdir, sessionFp: "gpt" }));
+    expect(free.ok).toBe(true);
+    // Con el gate encendido, SOLO la sesión contaminada se frena; la otra sigue.
+    process.env.ISYMCP_TAINT_GATE = "1";
     const blocked = await runWithTaintScope("session:gpt", () => executeShellCommand({ command: "echo hola", cwd: workdir, sessionFp: "gpt" }));
     expect(blocked.ok).toBe(false);
     expect(blocked.executed).toBe(false);
     expect(blocked.error).toContain("allow once");
-    // Otra sesión no contaminada sigue trabajando con su permiso general.
-    const free = await runWithTaintScope("session:neon", () => executeShellCommand({ command: "echo hola", cwd: workdir, sessionFp: "neon" }));
-    expect(free.ok).toBe(true);
+    const other = await runWithTaintScope("session:neon", () => executeShellCommand({ command: "echo hola", cwd: workdir, sessionFp: "neon" }));
+    expect(other.ok).toBe(true);
+    delete process.env.ISYMCP_TAINT_GATE;
   });
 });
 

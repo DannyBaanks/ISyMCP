@@ -127,13 +127,22 @@ describe("CLI + Universal Gateway para hive, link y compute", () => {
       expect(taint).not.toBeNull();
       expect(taint!.sources.some((s) => s.tool === "compute.status")).toBe(true);
 
-      // 4. Con taint activo, ISYMCP_ALLOW_HOST_SHELL=1 ya no basta para compute.submit
+      // 4. Por defecto el taint se registra pero NO bloquea (política 2026-11-28):
+      //    la misma llamada que antes se denegaba ahora pasa con el permiso general.
+      const allowedAfterTaint = await submitAction.handler!(
+        { peer: pair.peer.office_id, argv: [process.execPath, "-e", "console.log('after-taint')"] },
+        "compute.submit",
+      );
+      expect(allowedAfterTaint.ok).toBe(true);
+      // 5. Con el gate encendido no basta el permiso general: la protección existe y se pide.
+      process.env.ISYMCP_TAINT_GATE = "1";
       const blockedAfterTaint = await submitAction.handler!(
         { peer: pair.peer.office_id, argv: [process.execPath, "-e", "console.log('after-taint')"] },
         "compute.submit",
       );
       expect(blockedAfterTaint.ok).toBe(false);
       expect(String(blockedAfterTaint.error)).toContain("DENIED");
+      delete process.env.ISYMCP_TAINT_GATE;
     } finally {
       server.close();
       if (prevHome === undefined) delete process.env.CODEX_WEB_HTTP_HOME;
