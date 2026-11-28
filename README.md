@@ -155,6 +155,7 @@ Desde el panel se maneja todo con una tecla: `u`/`d` subir o bajar server y tún
 ISyMCP incluye un carril ligero **sin Electron** para coordinar agentes en disco (**Hive**), enlazar máquinas por LAN o Tailscale (**Link**, protocolo `munder-link@1` con Ed25519 + X25519 + AES-256-GCM) y enviar procesos asíncronos de CPU o GPU a un equipo remoto (por ejemplo, de una laptop Linux a una estación Windows/WSL2 con GPU NVIDIA):
 
 - **Fail-closed por defecto:** emparejar con SAS de 6 dígitos solo concede autoridad `office`. Ejecutar procesos remotos (`compute`) permanece bloqueado hasta que el operador lo habilita explícitamente en la máquina destino (`isymcp link compute allow <peer>`).
+- **Arranque en un paso:** `isymcp link compute start [<peer>]` verifica/levanta el túnel y `link serve`, concede compute a los peers y sonda su autoridad remota; `--json` lo hace legible por scripts y `--no-tunnel` / `--no-serve` / `--no-probe` permiten omitir partes. Si el peer ve `compute=false` hacia esta máquina, el comando imprime exactamente qué ejecutar en el otro extremo (la autoridad nunca se concede en nombre del remoto).
 - **Aislamiento y seguridad:** los jobs remotos arrancan con un entorno mínimo de allowlist (nunca heredan tokens ni secretos del servidor), quedan aislados por peer, tienen tope de tiempo y tamaño de log, limpian procesos huérfanos al reiniciar y pasan por las puertas `host_shell` / `agent_spawn` + *taint* en MCP.
 - **Multiplataforma:** soporta `target: "posix"`, `target: "win"` (nativo Windows con clases de prioridad y tree-kill) y `target: "wsl"` (WSL2 + CUDA con aislamiento por PGID), además de telemetría `nvidia-smi` y descarga de artefactos por bloques con SHA-256.
 - **Herramienta MCP directa (`isymcp-compute`):** el servidor stdio `src/mcp/compute.ts` expone `compute_peers`, `compute_telemetry`, `compute_run` (con `wait_ms` opcional), `compute_status`, `compute_list`, `compute_cancel`, `compute_fetch`, `hive_status`, `hive_send` y `link_delegate` para registrarlo en `isymcp-hub`, además de las acciones `compute.*`, `link.*` y `hive.*` en el Universal Gateway.
@@ -168,6 +169,9 @@ isymcp link pair <ip-lan-o-tailscale>:47831 --accept
 # En el worker: aceptar el SAS y habilitar cómputo explícitamente
 isymcp link accept <codigo-6-digitos>
 isymcp link compute allow <office_id>
+
+# O todo en una orden, en CADA máquina (cada lado concede hacia el otro):
+isymcp link compute start            # añade --json para scripts
 
 # Consultar GPU/slots y despachar un job asíncrono (Windows nativo, WSL2/CUDA o POSIX)
 isymcp compute telemetry <peer>
