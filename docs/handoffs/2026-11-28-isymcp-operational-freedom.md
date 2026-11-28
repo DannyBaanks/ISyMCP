@@ -26,6 +26,12 @@ Commits: `844bcc8..d11dea4` (5, separados por dominio)
   superviviente y se verificó.
 - `isymcp tunnel doctor` ahora reporta `1 tunnel-client vivo(s)`.
 
+**Ojo con `scripts/connect-tunnel.ts`**: `runtimes connect` ARRANCA su propio daemon en una sesión
+tmux nueva sin socket `-L` (visto 2026-11-28 14:37: creó pid 3797787 junto al gestionado 1397694).
+Es decir, ejecutar `connect` para "comprobar estado" fabrica un duplicado. Para diagnosticar usar
+`isymcp tunnel doctor` (solo lectura); si aparece el duplicado, cerrar su sesión tmux
+`tunnel-mcp__isymcp-native-media__<id>` y verificar que el superviviente siga en `healthz: live`.
+
 ## Evidencia
 
 - `bun run tsc --noEmit`: limpio.
