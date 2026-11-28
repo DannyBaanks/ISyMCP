@@ -260,7 +260,38 @@ function resolveWorkspaceReal(workspace: string): string {
   return existsSync(abs) ? realpathSync(abs) : abs;
 }
 
+/**
+ * Normaliza una ruta para comparar fronteras: separador `/`, sin barra final, minúsculas en Windows
+ * (el filesystem no distingue mayúsculas y `C:\Users` = `c:\users`).
+ */
+function normalizeForCompare(p: string): string {
+  const slashed = p.replaceAll("\\", "/").replace(/\/+$/g, "");
+  return /^[A-Za-z]:\//.test(slashed) ? slashed.toLowerCase() : slashed;
+}
+
+function isWindowsAbsolute(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || /^\/{2}[^/]/.test(p);
+}
+
+/**
+ * ¿`candidatePath` cae dentro de `workspaceReal`?
+ *
+ * La comparación es INDEPENDIENTE de la plataforma: `path.resolve`/`relative` del host no reconocen
+ * una ruta `C:\...` cuando corre en Linux (y viceversa), lo que hacía que la frontera de la misión
+ * fallara abierta en esas mezclas. Aquí se comparan ambas rutas ya normalizadas.
+ */
 export function isWithinWorkspace(workspaceReal: string, candidatePath: string): boolean {
+  const windows = isWindowsAbsolute(workspaceReal) || isWindowsAbsolute(candidatePath);
+  if (windows) {
+    const ws = normalizeForCompare(workspaceReal);
+    // Relativa a un workspace Windows: se resuelve contra él, no contra el cwd del host.
+    const target = isWindowsAbsolute(candidatePath)
+      ? normalizeForCompare(candidatePath)
+      : normalizeForCompare(`${workspaceReal}/${candidatePath}`);
+    if (target === ws) return true;
+    // Debe empezar por el workspace + "/" para no confundir ".../ISyMusic2" con ".../ISyMusic".
+    return target.startsWith(ws.endsWith("/") ? ws : `${ws}/`);
+  }
   const abs = resolve(candidatePath);
   const targetReal = existsSync(abs) ? realpathSync(abs) : abs;
   const rel = relative(workspaceReal, targetReal);
@@ -364,19 +395,41 @@ export type MissionActionClass =
  */
 const SYSTEM_PATH_ALLOW = /^\/(?:dev|proc|sys|run)(?:\/|$)/;
 
-export function outsideWorkspacePaths(command: string | undefined, workspaceReal: string): string[] {
+/**
+ * Rutas de sistema exentas en Windows: el runtime las necesita y no son datos del operador.
+ * Se comparan normalizadas (minúsculas, separador `/`) contra la ruta absoluta reconocida.
+ */
+const WINDOWS_SYSTEM_PATH_ALLOW = /^[a-z]:\/(?:windows|progra~\d|program files(?: \(x86\))?)(?:\/|$)/i;
+
+/**
+ * Extrae rutas ABSOLUTAS de un comando, en formato POSIX (`/home/x`) y Windows (`C:\Users\x`).
+ *
+ * El soporte de Windows no es cosmético: sin él, `cat C:\Users\x\secreto.txt` no se reconocía como
+ * ruta y la frontera de la misión no bloqueaba nada en esa plataforma (fallaba abierto).
+ */
+function absolutePathsIn(command: string): string[] {
   const cmd = command ?? "";
   if (!cmd.trim()) return [];
   const candidates = new Set<string>();
-  // Rutas entre comillas y sueltas; se ignoran URLs (esquema://) y banderas largas.
-  for (const m of cmd.matchAll(/(?:^|[\s"'=(])(\/[^\s"'`;|&)<>]+)/g)) {
+  // POSIX y UNC (//servidor/recurso) y Windows con unidad. Las URLs se descartan aparte.
+  const pattern = /(?:^|[\s"'=(])((?:[A-Za-z]:[\\/]|\/{1,2})[^\s"'`;|&)<>]*)/g;
+  for (const m of cmd.matchAll(pattern)) {
     const raw = m[1]!;
-    if (raw.startsWith("//")) continue;
+    if (raw.startsWith("//") && !raw.startsWith("///")) {
+      // `//host/share` es UNC legítimo; `https://…` ya queda fuera porque el esquema precede a `//`.
+      candidates.add(raw.replace(/[),]+$/, ""));
+      continue;
+    }
     candidates.add(raw.replace(/[),]+$/, ""));
   }
+  return [...candidates];
+}
+
+export function outsideWorkspacePaths(command: string | undefined, workspaceReal: string): string[] {
   const out: string[] = [];
-  for (const candidate of candidates) {
+  for (const candidate of absolutePathsIn(command ?? "")) {
     if (SYSTEM_PATH_ALLOW.test(candidate)) continue;
+    if (/^[A-Za-z]:[\\/]/.test(candidate) && WINDOWS_SYSTEM_PATH_ALLOW.test(candidate.replaceAll("\\", "/"))) continue;
     if (!isWithinWorkspace(workspaceReal, candidate)) out.push(candidate);
   }
   return out;

@@ -156,3 +156,36 @@ describe("G4/G5: la misión no amplía lo que no le corresponde", () => {
     expect(d.source).toBe("operator_grant");
   });
 });
+
+// Portabilidad de la frontera: en Windows la ruta del workspace es `C:\...` y el parser POSIX no la
+// reconocía, así que la misión fallaba ABIERTA ahí (falló en CI windows-host el 2026-11-28).
+describe("frontera con rutas de Windows (independiente de la plataforma)", () => {
+  const wsWin = String.raw`C:\Users\runneradmin\AppData\Local\Temp\isymcp-mission-x\ISyMusic`;
+  const outsideWin = String.raw`C:\Users\runneradmin\AppData\Local\Temp\isymcp-mission-x\otro-repo`;
+
+  it("MG-15: reconoce una ruta Windows DENTRO del workspace de Windows", () => {
+    expect(outsideWorkspacePaths(String.raw`cat ${wsWin}\src\a.ts`, wsWin)).toEqual([]);
+    expect(isWithinWorkspace(wsWin, String.raw`${wsWin}\src\a.ts`)).toBe(true);
+  });
+
+  it("MG-16: bloquea una ruta Windows FUERA del workspace de Windows", () => {
+    expect(outsideWorkspacePaths(String.raw`cat ${outsideWin}\secret.txt`, wsWin)).toHaveLength(1);
+    expect(isWithinWorkspace(wsWin, String.raw`${outsideWin}\secret.txt`)).toBe(false);
+  });
+
+  it("MG-17: no confunde un hermano con prefijo común (...\\ISyMusic2)", () => {
+    expect(isWithinWorkspace(wsWin, String.raw`C:\Users\runneradmin\AppData\Local\Temp\isymcp-mission-x\ISyMusic2\a`)).toBe(false);
+  });
+
+  it("MG-18: Windows no distingue mayúsculas en la frontera", () => {
+    expect(isWithinWorkspace(wsWin, "c:/users/runneradmin/appdata/local/temp/isymcp-mission-x/isymusic/src/a.ts")).toBe(true);
+  });
+
+  it("MG-19: las rutas de sistema de Windows quedan exentas", () => {
+    expect(outsideWorkspacePaths(String.raw`ls C:\Windows\System32`, wsWin)).toEqual([]);
+  });
+
+  it("MG-20: una URL no se confunde con una ruta", () => {
+    expect(outsideWorkspacePaths("curl https://example.com/a/b", wsWin)).toEqual([]);
+  });
+});
