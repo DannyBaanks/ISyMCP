@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { stopProcessTree } from "../platform/process";
 import { checkGate, runWithOperatorAuthorization, scrubbedEnv } from "../permissions";
+import { currentTaintScope } from "../taint";
 
 //
 // Autorización de shell en el host (fail-closed), ver src/permissions.ts:
@@ -15,6 +16,11 @@ import { checkGate, runWithOperatorAuthorization, scrubbedEnv } from "../permiss
 // Sin ninguna, DENIED. codex_exec no pasa por aquí: usa sandboxPlan.
 // El comando corre con un entorno limpio: sin tokens del bridge ni API keys.
 //
+
+function sessionFpFromScope(): string | undefined {
+  const scope = currentTaintScope();
+  return scope?.startsWith("session:") ? scope.slice("session:".length) : undefined;
+}
 
 /** Marca el contexto async actual como autorizado (OperatorGrant consumido). */
 export function runWithHostShellAuthorization<T>(fn: () => T): T {
@@ -27,12 +33,20 @@ export interface ShellExecOptions {
   cwd?: string;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  /** fp de la sesión que ordena la ejecución; liga la operación a su owner y a su ámbito de taint. */
+  sessionFp?: string;
 }
 
 export interface ShellExecResult {
   ok: boolean;
   command: string;
   cwd: string;
+  /** El cwd que el modelo solicitó (null si no se especificó). */
+  requested_cwd: string | null;
+  /** El cwd efectivo donde se ejecutó (null si se denegó antes de ejecutar). */
+  effective_cwd: string | null;
+  /** true solo si el proceso llegó a ejecutarse. */
+  executed: boolean;
   exit_code: number;
   stdout: string;
   stderr: string;
@@ -75,12 +89,27 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
   // Gate fail-closed: shell_exec corre sobre el HOST (sin bwrap), asi que solo
   // existe con opt-in explicito del operador. El resto de la superficie MCP
   // (codex_exec) si pasa por sandboxPlan; este gate no lo toca.
-  const gate = checkGate("host_shell", "shell_exec", { command: rawCommand, cwd: options.cwd });
+  const requestedCwd = options.cwd ?? null;
+  const gate = checkGate("host_shell", "shell_exec", {
+    command: rawCommand,
+    cwd: requestedCwd,
+    requested_cwd: requestedCwd,
+    // Sin cwd explícito la ejecución ocurre en activeCwd: la misión debe juzgar ese cwd real,
+    // no creer que la operación no tiene workspace.
+    default_cwd: activeCwd,
+    // El owner de la misión se resuelve por el fp de la sesión; si el llamador no lo pasa, se toma del
+    // ámbito de taint de la sesión, que es la misma identidad estable. Sin esto una misión de sesión
+    // nunca coincide con su owner y la puerta deniega aunque la misión exista.
+    session_fp: options.sessionFp ?? sessionFpFromScope(),
+  });
   if (!gate.ok) {
     return {
       ok: false,
       command: rawCommand,
-      cwd: activeCwd,
+      cwd: requestedCwd ?? activeCwd,
+      requested_cwd: requestedCwd,
+      effective_cwd: null,
+      executed: false,
       exit_code: 1,
       stdout: "",
       stderr: "",
@@ -101,7 +130,10 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
       return {
         ok: false,
         command: rawCommand,
-        cwd: activeCwd,
+        cwd: requestedCwd ?? activeCwd,
+        requested_cwd: requestedCwd,
+        effective_cwd: null,
+        executed: false,
         exit_code: 1,
         stdout: "",
         stderr: `Directorio de trabajo no válido o inaccesible: ${options.cwd}`,
@@ -118,6 +150,9 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
       ok: false,
       command: "",
       cwd: activeCwd,
+      requested_cwd: requestedCwd,
+      effective_cwd: null,
+      executed: false,
       exit_code: 1,
       stdout: "",
       stderr: "Comando vacío.",
@@ -132,9 +167,12 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
     return {
       ok: true,
       command: rawCommand,
-      cwd: activeCwd,
+      cwd: effectiveCwd,
+      requested_cwd: requestedCwd,
+      effective_cwd: effectiveCwd,
+      executed: true,
       exit_code: 0,
-      stdout: `${activeCwd}\n`,
+      stdout: `${effectiveCwd}\n`,
       stderr: "",
       duration_ms: Date.now() - started,
       timed_out: false,
@@ -152,6 +190,9 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
         ok: true,
         command: rawCommand,
         cwd: activeCwd,
+        requested_cwd: requestedCwd ?? null,
+        effective_cwd: activeCwd,
+        executed: true,
         exit_code: 0,
         stdout: `${activeCwd}\n`,
         stderr: "",
@@ -168,6 +209,9 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
         ok: true,
         command: rawCommand,
         cwd: activeCwd,
+        requested_cwd: requestedCwd,
+        effective_cwd: activeCwd,
+        executed: true,
         exit_code: 0,
         stdout: `Directorio cambiado a: ${activeCwd}`,
         stderr: "",
@@ -179,6 +223,9 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
         ok: false,
         command: rawCommand,
         cwd: activeCwd,
+        requested_cwd: requestedCwd,
+        effective_cwd: null,
+        executed: false,
         exit_code: 1,
         stdout: "",
         stderr: `bash: cd: ${target}: No existe el archivo o el directorio`,
@@ -229,6 +276,9 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
             ok: false,
             command: rawCommand,
             cwd: effectiveCwd,
+            requested_cwd: requestedCwd,
+            effective_cwd: effectiveCwd,
+            executed: true,
             exit_code: 124,
             stdout: stdoutBuf,
             stderr: stderrBuf,
@@ -266,6 +316,9 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
         ok: false,
         command: rawCommand,
         cwd: effectiveCwd,
+        requested_cwd: requestedCwd,
+        effective_cwd: effectiveCwd,
+        executed: true,
         exit_code: 1,
         stdout: stdoutBuf,
         stderr: `${stderrBuf}\nError al iniciar proceso: ${err.message}`.trim(),
@@ -284,6 +337,9 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
         ok: exitCode === 0 && !timedOut,
         command: rawCommand,
         cwd: effectiveCwd,
+        requested_cwd: requestedCwd,
+        effective_cwd: effectiveCwd,
+        executed: true,
         exit_code: exitCode,
         stdout: stdoutBuf,
         stderr: stderrBuf,

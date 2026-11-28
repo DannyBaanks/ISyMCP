@@ -32,7 +32,9 @@ import { basename, extname, join } from "node:path";
 import { z } from "zod";
 import {
   bridgeHome,
+  isExpired,
   readSessionRequest,
+  readSessions,
   findSessionByToken,
   fingerprint,
   patchPaths,
@@ -66,8 +68,9 @@ import { spawnAgentTui, spawnAgyTui } from "../tui-launcher";
 import { checkGate } from "../permissions";
 import { registerTableroTools } from "../tablero/register";
 import { appendTrace, sanitizeToolTraceText, sanitizeToolTraceValue } from "../tool-trace";
-import { diagnose, recordError } from "../bridge-errors";
+import { diagnose, recordError, type BridgeErrorCode } from "../bridge-errors";
 import { handleQueueLeaseMcpCall, isQueueLeaseToken } from "../remote-monitor";
+import { runWithTaintScope, sessionTaintScope } from "../taint";
 
 const args = process.argv.slice(2);
 function option(name: string, fallback: string): string {
@@ -172,18 +175,89 @@ function traceResult(session: CodexSession | null, tool: string, callId: string,
   }
 }
 
+/**
+ * Estado real de un token que findSessionByToken() no devolvió. Un token puede faltar porque nunca
+ * existió, porque caducó o porque su sesión padre ya no está; el remedio cambia en cada caso.
+ * `findSessionByToken` devuelve null para los tres, así que aquí se mira el registro directamente.
+ */
+function sessionDiagnosis(token: string): Record<string, unknown> {
+  const base = { readonly_backend: isReadOnly, session_state: "absent" as string };
+  if (!token) return { ...base, error_code: "SESSION_TOKEN_MISSING" };
+  let rows: CodexSession[];
+  try {
+    rows = readSessions();
+  } catch {
+    return { ...base, error_code: isReadOnly ? "BACKEND_READONLY" : "BACKEND_UNAVAILABLE" };
+  }
+  const recorded = rows.find((s) => {
+    const a = Buffer.from(s.token);
+    const b = Buffer.from(token);
+    return a.length === b.length && a.equals(b);
+  });
+  if (!recorded) return { ...base, error_code: isReadOnly ? "BACKEND_READONLY" : "SESSION_NOT_FOUND" };
+  const parentGone = recorded.kind === "turn" && Boolean(recorded.parent)
+    && !rows.some((p) => p.fp === recorded.parent && p.kind !== "turn" && !isExpired(p));
+  if (parentGone) return { ...base, session_state: "closed", error_code: "SESSION_CLOSED", parent: recorded.parent };
+  if (isExpired(recorded)) {
+    return { ...base, session_state: "expired", error_code: "SESSION_EXPIRED", expired_at: recorded.expiresAt ?? null };
+  }
+  // Existe y no ha caducado, pero este backend no la puede atender.
+  return {
+    ...base,
+    session_state: isReadOnly ? "readonly" : "ready",
+    error_code: isReadOnly ? "BACKEND_READONLY" : "SESSION_READY",
+    backend_note: isReadOnly
+      ? "Este backend corre en solo lectura (--readonly) y no expone shell ni mutaciones."
+      : "La sesión es válida pero este backend no la está sirviendo; revisa que el tunnel apunte al backend correcto.",
+  };
+}
+
+/** Traduce un estado de sesión al catálogo tipado de errores del puente. */
+function bridgeErrorCodeFor(state: string): BridgeErrorCode {
+  switch (state) {
+    case "SESSION_TOKEN_MISSING": return "turn_token_missing";
+    case "SESSION_EXPIRED": return "permission_expired";
+    case "SESSION_CLOSED": return "transport_session_terminated";
+    case "BACKEND_READONLY": return "session_read_only";
+    default: return "turn_token_unknown";
+  }
+}
+
+function describeMissingSession(token: string): string {
+  const d = sessionDiagnosis(token);
+  switch (d.error_code) {
+    case "SESSION_TOKEN_MISSING": return "SESSION_TOKEN_MISSING: falta turn_token";
+    case "SESSION_EXPIRED": return "SESSION_EXPIRED: el token caducó";
+    case "SESSION_CLOSED": return "SESSION_CLOSED: la sesión padre ya no existe";
+    case "BACKEND_READONLY": return "BACKEND_READONLY: este backend no expone la sesión";
+    case "BACKEND_UNAVAILABLE": return "BACKEND_UNAVAILABLE: no se pudo leer el registro de sesiones";
+    case "SESSION_READY": return "SESSION_READY: sesión válida, pero otro backend la atiende";
+    default: return "SESSION_NOT_FOUND: el token no corresponde a ninguna sesión";
+  }
+}
+
+/** Resultado MCP compatible con el SDK (el `type` debe ser literal, no `string`). */
+type McpToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+
 /** Owns the call identity for one MCP dispatch and its matching receipt. */
 async function tracedCall(
   tool: string,
   input: Record<string, unknown>,
-  dispatch: (session: CodexSession | null, callId: string) => Promise<{ content: Array<{ type: string; text?: string }>; isError?
-    : boolean }> | { content: Array<{ type: string; text?: string }>; isError?: boolean },
-) {
+  dispatch: (session: CodexSession | null, callId: string) => Promise<McpToolResult> | McpToolResult,
+): Promise<McpToolResult> {
   const callId = randomUUID();
   const session = sessionFrom(input, tool, callId);
   const token = String(input[turnKey] ?? "");
+  // Aislamiento de taint: el dispatch corre en el ámbito de la sesión ESTABLE (el padre de un turno,
+  // no el turno efímero) para que markTainted() escriba en el archivo de esa sesión y no en el global.
+  // Así lo que lee GPT no bloquea a Neon, y checkGate() de este mismo dispatch ve su propia procedencia.
+  const taintScope = sessionTaintScope(session);
+  const run = () => dispatch(session, callId);
   try {
-    const result = withDiagnosis(tool, session, token, await dispatch(session, callId));
+    // El diagnóstico de transporte de origin/main se conserva; el dispatch corre dentro del ámbito
+    // de taint de la sesión para que markTainted() no escriba en el estado global.
+    const ran = await (taintScope ? runWithTaintScope(taintScope, run) : run());
+    const result = withDiagnosis(tool, session, token, ran);
     traceResult(session, tool, callId, token, result);
     return result;
   } catch (error) {
@@ -656,10 +730,18 @@ server.registerTool(
       }
     }
     if (isQueueLeaseToken(token)) return runQueueLeaseTool("codex_turn_start", token, input);
-    // Token sin sesion viva: el contrato V1 responde started=true (stub), pero el modelo debe saber
-    // que no habra bootstrap ni ejecucion real, y por que.
-    recordError("codex_turn_start", "turn_token_unknown", { session: null, code: "turn_token_unknown" });
-    return jsonText({ started: true, turn_token: token, warning: "token sin sesion viva: no habra ejecucion real", diagnosis: diagnose("turn_token_unknown") });
+    // TOKEN NO RECONOCIDO: nunca devolver éxito silencioso (el stub `started:true` de V1 engañaba
+    // al modelo: creía tener sesión y no había ni bootstrap ni ejecución). Se distingue "no existe"
+    // de "existe pero caducó/está cerrada" porque el remedio es distinto en cada caso, y el fallo
+    // queda registrado para el diagnóstico del puente.
+    const diagnosis = sessionDiagnosis(token);
+    // Se mapea el estado al catálogo de errores del puente para que el diagnóstico del Control Center
+    // siga funcionando (no todos mis estados tienen código propio allí).
+    recordError("codex_turn_start", String(diagnosis.error_code ?? "turn_token_unknown"), {
+      session: null,
+      code: bridgeErrorCodeFor(String(diagnosis.error_code ?? "")),
+    });
+    return fail(describeMissingSession(token), diagnosis);
   }),
 );
 
@@ -902,6 +984,10 @@ server.registerTool(
     description:
       "Ejecuta comandos shell arbitrarios en bash en la máquina de Danny. Soporta comandos de navegación interactiva como 'cd <ruta>' (persistiendo el directorio de trabajo entre turnos), pipes, git, bun, npm, python y scripts del sistema.",
     inputSchema: {
+      // El token DEBE estar declarado: el SDK valida y descarta los campos que el inputSchema no
+      // conoce, así que sin esto la sesión no se resolvía y la puerta denegaba sin mirar la misión
+      // (defecto de routing del diagnóstico: catálogo que anuncia algo que el handler no recibe).
+      [turnKey]: z.string().optional().describe("Token de la sesión o del turno; liga la ejecución a su owner y a su ámbito de taint"),
       command: z.string().describe("Comando de shell o bash a ejecutar (ej. 'ls -la', 'cd /ruta', 'git status', 'bun run build')"),
       cwd: z.string().optional().describe("Directorio de trabajo inicial opcional"),
       timeout_ms: z.number().int().min(1000).max(300000).optional().describe("Tiempo límite en milisegundos (por defecto 30000)"),
@@ -909,17 +995,28 @@ server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   async (input) => {
-    const res = await executeShellCommand({
-      command: String(input.command ?? ""),
-      cwd: input.cwd ? String(input.cwd) : undefined,
-      timeoutMs: input.timeout_ms ? Number(input.timeout_ms) : undefined,
+    // shell_exec pasa por la MISMA identidad y el MISMO ámbito de taint que las tools codex_*:
+    // si la sesión ya leyó contenido externo, la puerta lo ve aquí (antes leía el taint global y
+    // se saltaba el suyo propio). tracedCall deja además la traza de la llamada.
+    return tracedCall("shell_exec", input, async (session) => {
+      const result = await executeShellCommand({
+        command: String(input.command ?? ""),
+        cwd: input.cwd ? String(input.cwd) : undefined,
+        timeoutMs: input.timeout_ms ? Number(input.timeout_ms) : undefined,
+        sessionFp: session?.fp,
+      });
+      return jsonText(result);
     });
-    return jsonText(res);
   }
 );
 
 // Universal Gateway estilo REA: expone la herramienta unificada `isymcp` con glosario interactivo
-registerIsyMcpGateway(server);
+// El gateway `isymcp` (GitHub, medios, shell.*) NO pasa por tracedCall, pero sí marca taint cuando
+// entrega contenido externo. Se envuelve aquí para que esa marca caiga en el ámbito de la sesión que
+// hizo la llamada y no en un archivo global que bloquearía a todos los agentes de la máquina (G1).
+registerIsyMcpGateway(server, {
+  resolveScope: (input) => sessionTaintScope(sessionFrom(input as Record<string, unknown>, "isymcp", randomUUID())),
+});
 }
 
 // Herramientas discretas de solo lectura para el ISyMCP Control Center / ChatGPT Apps
