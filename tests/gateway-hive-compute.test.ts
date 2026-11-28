@@ -134,7 +134,10 @@ describe("CLI + Universal Gateway para hive, link y compute", () => {
         { peer: pair.peer.office_id, argv: [process.execPath, "-e", "console.log('after-taint')"] },
         "compute.submit",
       );
-      expect(String(allowedAfterTaint.error ?? "")).not.toContain("DENIED");
+      // Diagnóstico para CI: el mensaje debe decir POR QUÉ si algo va mal (en el log de windows-host
+      // solo se veía "expected false to be true", sin contexto).
+      const afterErr = String(allowedAfterTaint.error ?? "").slice(0, 300);
+      expect({ denied: afterErr.includes("DENIED"), error: afterErr }).toEqual({ denied: false, error: afterErr });
       // 5. Con el gate encendido no basta el permiso general: la protección existe y se pide.
       process.env.ISYMCP_TAINT_GATE = "1";
       const blockedAfterTaint = await submitAction.handler!(
