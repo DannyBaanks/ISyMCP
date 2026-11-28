@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { FAMILY_DESCRIPTIONS, GATEWAY_ACTIONS, GLOSSARY_HEADER, PREFIX_FAMILIES, type GatewayAction, type GlossaryEntry } from "./gateway-actions";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { runWithTaintScope } from "../taint";
 import { spawnAgentTui } from "../tui-launcher";
 import { checkGate } from "../permissions";
 import { insertTask, respondTask } from "../monitor/tasks";
@@ -111,8 +112,15 @@ export function gatewayToolPayload(res: { ok: boolean; result: unknown; error?: 
 
 /**
  * Registra la herramienta universal `isymcp` en el servidor MCP.
+ *
+ * `options.resolveScope` devuelve el ámbito de contaminación de la llamada (normalmente
+ * `session:<fp estable>`). Sin él, cada `markTainted()` del gateway escribiría en el estado global y
+ * una consulta de GitHub de un agente bloquearía a todos los demás de la máquina.
  */
-export function registerIsyMcpGateway(server: McpServer): void {
+export function registerIsyMcpGateway(
+  server: McpServer,
+  options: { resolveScope?: (input: Record<string, unknown>) => string | undefined } = {},
+): void {
   server.registerTool(
     "isymcp",
     {
@@ -133,7 +141,11 @@ export function registerIsyMcpGateway(server: McpServer): void {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async (input) => {
-      const res = await dispatchIsyMcpAction(input.action, input.arguments as Record<string, any>);
+      // El taint del gateway cae en el ámbito de la sesión que llama (no en el global), y el fallo
+      // se registra igual que antes para el diagnóstico del Control Center.
+      const scope = options.resolveScope?.(input as Record<string, unknown>);
+      const dispatch = () => dispatchIsyMcpAction(input.action, input.arguments as Record<string, any>);
+      const res = await (scope ? runWithTaintScope(scope, dispatch) : dispatch());
       if (!res.ok) recordError(`isymcp:${String(input.action ?? "")}`.slice(0, 80), res.error ?? "error sin detalle");
       const maybeImg =
         res.ok && res.result && typeof res.result === "object" && !Array.isArray(res.result)

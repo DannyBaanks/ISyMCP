@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { assertExclusiveTunnel, configuredTunnelAlias, tunnelClientPath } from "../src/tunnel-routing";
+import { assertExclusiveTunnel, configuredTunnelAlias, liveTunnelProcesses, splitTunnelOwnership, tunnelClientPath } from "../src/tunnel-routing";
 import { securePrivatePath } from "../src/platform/private-path";
 import { defaultBrokerSocketPath } from "../src/mcp/broker-socket";
 
@@ -61,6 +61,21 @@ if (!existsSync(binary)) {
 const inventory = Bun.spawnSync([binary, "runtimes", "list", "--json"], { timeout: 15_000 });
 if (inventory.exitCode !== 0) throw new Error("tunnel_inventory_unavailable: refusing to connect");
 assertExclusiveTunnel(JSON.parse(inventory.stdout.toString()), alias, tunnelId);
+
+// Unicidad LOCAL: dos procesos sobre el mismo tunnel_id se reparten los requests del control plane y
+// la petición acaba en un backend distinto del que anunció el catálogo ("Tool not found" intermitente).
+// No se mata nada aquí: se conserva el más antiguo y se pide al operador que cierre el duplicado con
+// `isymcp tunnel doctor` (que sí muestra el comando exacto, ya verificado).
+const local = liveTunnelProcesses();
+if (local.length > 1) {
+  const { keep, duplicates } = splitTunnelOwnership(local);
+  console.error(
+    `aviso: ${local.length} tunnel-client vivos sobre el mismo tunnel_id.\n` +
+    `  se conserva el más antiguo: pid ${keep[0]!.pid} (${Math.round(keep[0]!.ageSeconds / 3600)} h)\n` +
+    `  duplicado(s): ${duplicates.map((p) => `pid ${p.pid} (${Math.round(p.ageSeconds / 3600)} h)`).join(", ")}\n` +
+    `  revisa con: isymcp tunnel doctor`,
+  );
+}
 
 // tunnel-client recibe el comando como UN string y en Windows ejecuta argv[0]
 // directamente; por eso no se puede apuntar a un .cmd. Windows pasa bun.exe y

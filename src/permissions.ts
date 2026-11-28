@@ -22,10 +22,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { bridgeHome } from "./codex-sessions";
-import { activeTaint, describeTaint, taintGateEnabled } from "./taint";
+import { activeTaint, currentTaintScope, describeTaint, taintGateEnabled } from "./taint";
 
 export type Capability = "host_shell" | "agent_spawn";
 export const CAPABILITIES: Capability[] = ["host_shell", "agent_spawn"];
@@ -101,7 +101,7 @@ function readFile(env: Record<string, string | undefined>): PermissionsFile {
   }
 }
 
-export type PermissionSource = "env" | "file" | "operator_grant" | "once" | null;
+export type PermissionSource = "env" | "file" | "operator_grant" | "mission" | "once" | null;
 
 /** Quién habilita la capacidad ahora mismo (null = cerrada). Solo `true` literal cuenta. */
 export function permissionSource(cap: Capability, env: Record<string, string | undefined> = process.env): PermissionSource {
@@ -233,11 +233,333 @@ export function consumeOnceGrant(cap: Capability, env: Record<string, string | u
   return false;
 }
 
+// ─── MissionGrant: autorización persistente y acotada a workspace + owner ────
+
+export const MISSION_DEFAULT_TTL_MS = 12 * 3600_000;
+export const MISSION_MAX_TTL_MS = 24 * 3600_000;
+export const DEFAULT_MISSION_OPS = ["read", "edit", "create", "test", "compile", "git_local"] as const;
+
+export interface MissionGrant {
+  id: string;
+  name: string;
+  cap: Capability;
+  owner_fp: string;
+  workspace: string;
+  allowed_ops: string[];
+  until: string;
+  uses_remaining?: number;
+  created_at: string;
+}
+
+function missionsDir(env: Record<string, string | undefined>): string {
+  return join(bridgeHome(env), "missions");
+}
+
+function resolveWorkspaceReal(workspace: string): string {
+  const abs = resolve(workspace);
+  return existsSync(abs) ? realpathSync(abs) : abs;
+}
+
+/**
+ * Normaliza una ruta para comparar fronteras: separador `/`, sin barra final, minúsculas en Windows
+ * (el filesystem no distingue mayúsculas y `C:\Users` = `c:\users`).
+ */
+function normalizeForCompare(p: string): string {
+  const slashed = p.replaceAll("\\", "/").replace(/\/+$/g, "");
+  return /^[A-Za-z]:\//.test(slashed) ? slashed.toLowerCase() : slashed;
+}
+
+function isWindowsAbsolute(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || /^\/{2}[^/]/.test(p);
+}
+
+/**
+ * ¿`candidatePath` cae dentro de `workspaceReal`?
+ *
+ * La comparación es INDEPENDIENTE de la plataforma: `path.resolve`/`relative` del host no reconocen
+ * una ruta `C:\...` cuando corre en Linux (y viceversa), lo que hacía que la frontera de la misión
+ * fallara abierta en esas mezclas. Aquí se comparan ambas rutas ya normalizadas.
+ *
+ * Una ruta que empieza por `/` se considera ABSOLUTA siempre, aunque el workspace sea de Windows:
+ * no es una ruta relativa a `C:\...`, y tratarla como tal dejaba pasar lecturas de `/tmp` y `/etc`.
+ */
+export function isWithinWorkspace(workspaceReal: string, candidatePath: string): boolean {
+  const posixAbsolute = candidatePath.startsWith("/");
+  const windows = !posixAbsolute && (isWindowsAbsolute(workspaceReal) || isWindowsAbsolute(candidatePath));
+  if (windows) {
+    const ws = normalizeForCompare(workspaceReal);
+    // Relativa a un workspace Windows: se resuelve contra él, no contra el cwd del host.
+    const target = isWindowsAbsolute(candidatePath)
+      ? normalizeForCompare(candidatePath)
+      : normalizeForCompare(`${workspaceReal}/${candidatePath}`);
+    if (target === ws) return true;
+    // Debe empezar por el workspace + "/" para no confundir ".../ISyMusic2" con ".../ISyMusic".
+    return target.startsWith(ws.endsWith("/") ? ws : `${ws}/`);
+  }
+  const abs = resolve(candidatePath);
+  const targetReal = existsSync(abs) ? realpathSync(abs) : abs;
+  const rel = relative(workspaceReal, targetReal);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function createMissionGrant(
+  opts: {
+    name: string;
+    cap?: Capability;
+    ownerFp: string;
+    workspace: string;
+    ops?: string[];
+    ttlMs?: number | null;
+    uses?: number;
+  },
+  env: Record<string, string | undefined> = process.env,
+): MissionGrant {
+  const cap = opts.cap ?? "host_shell";
+  const ttl = opts.ttlMs === null ? MISSION_MAX_TTL_MS : Math.min(Math.max(opts.ttlMs ?? MISSION_DEFAULT_TTL_MS, 1000), MISSION_MAX_TTL_MS);
+  const workspace = resolveWorkspaceReal(opts.workspace);
+  const dir = missionsDir(env);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const id = `m_${randomBytes(6).toString("hex")}`;
+  const grant: MissionGrant = {
+    id,
+    name: opts.name.trim() || "local-mission",
+    cap,
+    owner_fp: opts.ownerFp.trim() || "*",
+    workspace,
+    allowed_ops: opts.ops?.length ? opts.ops : [...DEFAULT_MISSION_OPS],
+    until: new Date(Date.now() + ttl).toISOString(),
+    ...(typeof opts.uses === "number" && Number.isInteger(opts.uses) && opts.uses > 0 ? { uses_remaining: opts.uses } : {}),
+    created_at: new Date().toISOString(),
+  };
+  const path = join(dir, `${id}.json`);
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(grant, null, 2)}\n`, { mode: 0o600 });
+  renameSync(`${path}.tmp`, path);
+  if (process.platform !== "win32") chmodSync(path, 0o600);
+  return grant;
+}
+
+function readMissionFile(path: string): MissionGrant | null {
+  try {
+    const g = JSON.parse(readFileSync(path, "utf8"));
+    if (!g || typeof g !== "object" || typeof g.id !== "string" || typeof g.workspace !== "string" || typeof g.until !== "string") return null;
+    return g as MissionGrant;
+  } catch {
+    return null;
+  }
+}
+
+export function listMissionGrants(
+  env: Record<string, string | undefined> = process.env,
+  now = Date.now(),
+): MissionGrant[] {
+  const dir = missionsDir(env);
+  if (!existsSync(dir)) return [];
+  const out: MissionGrant[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (!name.endsWith(".json")) continue;
+    const g = readMissionFile(join(dir, name));
+    if (!g) continue;
+    const until = Date.parse(g.until);
+    if (!Number.isFinite(until) || until <= now) continue;
+    if (g.uses_remaining !== undefined && g.uses_remaining <= 0) continue;
+    out.push(g);
+  }
+  return out;
+}
+
+export function revokeMissionGrant(idOrPrefix: string, env: Record<string, string | undefined> = process.env): number {
+  const dir = missionsDir(env);
+  if (!existsSync(dir)) return 0;
+  let removed = 0;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json")) continue;
+    const id = name.slice(0, -5);
+    if (id === idOrPrefix || id.startsWith(idOrPrefix)) {
+      rmSync(join(dir, name), { force: true });
+      removed++;
+    }
+  }
+  return removed;
+}
+
+export type MissionActionClass =
+  | { category: "ordinary" }
+  | { category: "secret_disclosure" | "privilege_escalation" | "destructive" | "remote_publication" | "outside_workspace"; detail: string };
+
+/**
+ * Rutas absolutas citadas por el comando que caen FUERA del workspace de la misión.
+ *
+ * La frontera efectiva es la autoridad sobre el workspace, no una lista de nombres de comando: un
+ * `cat` es tan inocente como su ruta. Se extraen los tokens que parecen rutas absolutas y se
+ * contrastan con el workspace real (resolviendo symlinks).
+ *
+ * Solo se eximen las rutas que el propio runtime necesita para arrancar (`/dev`, `/proc`, `/sys`,
+ * `/run`). `/tmp` NO se exime a propósito: eximirlo dejaría leer los temporales de cualquier otro
+ * agente de la máquina, que es exactamente la frontera que la misión debe respetar.
+ */
+const SYSTEM_PATH_ALLOW = /^\/(?:dev|proc|sys|run)(?:\/|$)/;
+
+/**
+ * Rutas de sistema exentas en Windows: el runtime las necesita y no son datos del operador.
+ * Se comparan normalizadas (minúsculas, separador `/`) contra la ruta absoluta reconocida.
+ */
+const WINDOWS_SYSTEM_PATH_ALLOW = /^[a-z]:\/(?:windows|progra~\d|program files(?: \(x86\))?)(?:\/|$)/i;
+
+/**
+ * Extrae rutas ABSOLUTAS de un comando, en formato POSIX (`/home/x`) y Windows (`C:\Users\x`).
+ *
+ * El soporte de Windows no es cosmético: sin él, `cat C:\Users\x\secreto.txt` no se reconocía como
+ * ruta y la frontera de la misión no bloqueaba nada en esa plataforma (fallaba abierto).
+ */
+function absolutePathsIn(command: string): string[] {
+  const cmd = command ?? "";
+  if (!cmd.trim()) return [];
+  const candidates = new Set<string>();
+  // POSIX y UNC (//servidor/recurso) y Windows con unidad. Las URLs se descartan aparte.
+  const pattern = /(?:^|[\s"'=(])((?:[A-Za-z]:[\\/]|\/{1,2})[^\s"'`;|&)<>]*)/g;
+  for (const m of cmd.matchAll(pattern)) {
+    const raw = m[1]!;
+    if (raw.startsWith("//") && !raw.startsWith("///")) {
+      // `//host/share` es UNC legítimo; `https://…` ya queda fuera porque el esquema precede a `//`.
+      candidates.add(raw.replace(/[),]+$/, ""));
+      continue;
+    }
+    candidates.add(raw.replace(/[),]+$/, ""));
+  }
+  return [...candidates];
+}
+
+export function outsideWorkspacePaths(command: string | undefined, workspaceReal: string): string[] {
+  const out: string[] = [];
+  for (const candidate of absolutePathsIn(command ?? "")) {
+    if (SYSTEM_PATH_ALLOW.test(candidate)) continue;
+    if (/^[A-Za-z]:[\\/]/.test(candidate) && WINDOWS_SYSTEM_PATH_ALLOW.test(candidate.replaceAll("\\", "/"))) continue;
+    if (!isWithinWorkspace(workspaceReal, candidate)) out.push(candidate);
+  }
+  return out;
+}
+
+export function classifyMissionCommand(command: string | undefined, workspaceReal?: string): MissionActionClass {
+  const cmd = (command ?? "").trim();
+  if (!cmd) return { category: "ordinary" };
+  if (/(?:^|[;&|\s])(?:sudo|su|pkexec|doas)\b|chmod\s+[0-7]*[4567][0-7]{3}|chmod\s+[ugoa]*\+s|chown\s+root\b/i.test(cmd)) {
+    return { category: "privilege_escalation", detail: "elevación de privilegios" };
+  }
+  if (/(?:~|\/home\/[^/\s]+)\/\.(?:ssh|gnupg|codex-web-http\/secrets)|\/etc\/shadow\b|(?:^|[;&|\s])printenv\b|(?:^|[;&|\s])env(?:\s|$)/i.test(cmd)) {
+    return { category: "secret_disclosure", detail: "acceso a credenciales o entorno" };
+  }
+  if (/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b|\brm\s+-rf\b|\bmkfs\b|\bdd\s+if=|\b(?:shutdown|reboot|poweroff)\b|\b(?:pkill|killall)\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[a-zA-Z]*f/i.test(cmd)) {
+    return { category: "destructive", detail: "operación destructiva" };
+  }
+  if (/\bgit\s+push\b|\bgh\s+(?:pr\s+create|release|issue\s+create)\b|\b(?:npm|bun|cargo)\s+publish\b|\btwine\s+upload\b/i.test(cmd)) {
+    return { category: "remote_publication", detail: "publicación remota" };
+  }
+  if (workspaceReal) {
+    const outside = outsideWorkspacePaths(cmd, workspaceReal);
+    if (outside.length > 0) {
+      return { category: "outside_workspace", detail: `rutas fuera del workspace (${outside.slice(0, 3).join(", ")})` };
+    }
+  }
+  return { category: "ordinary" };
+}
+
+function resolveOwnerFp(detail: Record<string, unknown>, env: Record<string, string | undefined>): string | undefined {
+  if (typeof detail.session_fp === "string" && detail.session_fp.trim()) return detail.session_fp.trim();
+  const scope = currentTaintScope(env);
+  if (scope?.startsWith("session:")) return scope.slice("session:".length);
+  return undefined;
+}
+
+function tryConsumeMissionUse(mission: MissionGrant, env: Record<string, string | undefined>, now: number): boolean {
+  if (mission.uses_remaining === undefined) return true;
+  const path = join(missionsDir(env), `${mission.id}.json`);
+  const claimed = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.claim`;
+  try { renameSync(path, claimed); } catch { return false; }
+  const g = readMissionFile(claimed);
+  const valid = g !== null && Number.isFinite(Date.parse(g.until)) && Date.parse(g.until) > now && (g.uses_remaining === undefined || g.uses_remaining > 0);
+  try {
+    if (valid && g!.uses_remaining !== undefined) {
+      const next = { ...g!, uses_remaining: g!.uses_remaining - 1 };
+      if (next.uses_remaining > 0) {
+        writeFileSync(claimed, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+        renameSync(claimed, path);
+      } else {
+        rmSync(claimed, { force: true });
+      }
+    } else if (valid) {
+      renameSync(claimed, path);
+    } else {
+      rmSync(claimed, { force: true });
+    }
+  } catch {
+    /* ignore */
+  }
+  return valid;
+}
+
+function evaluateMissionGrant(
+  cap: Capability,
+  detail: Record<string, unknown>,
+  env: Record<string, string | undefined>,
+  now = Date.now(),
+): { decision: "allow" | "deny" | "require_approval"; reason?: string; message?: string; mission: MissionGrant } | null {
+  const ownerFp = resolveOwnerFp(detail, env);
+  const missions = listMissionGrants(env, now).filter(
+    (m) => m.cap === cap && (m.owner_fp === "*" || (ownerFp !== undefined && m.owner_fp === ownerFp)),
+  );
+  if (missions.length === 0) return null;
+
+  // El cwd efectivo de la operación: el pedido, o el que el ejecutor usaría por defecto.
+  const requestedCwd = typeof detail.requested_cwd === "string" ? detail.requested_cwd
+    : typeof detail.cwd === "string" ? detail.cwd
+      : typeof detail.default_cwd === "string" ? detail.default_cwd
+        : undefined;
+
+  // Elegir la misión cuyo workspace CONTIENE la operación; si ninguna, la primera del owner sirve
+  // para explicar por qué se deniega.
+  const matched = requestedCwd
+    ? missions.find((m) => isWithinWorkspace(m.workspace, requestedCwd)) ?? missions[0]!
+    : missions[0]!;
+  if (!requestedCwd || !isWithinWorkspace(matched.workspace, requestedCwd)) {
+    return {
+      decision: "deny",
+      reason: "outside_workspace",
+      mission: matched,
+      message: `DENIED: la operación queda fuera del workspace autorizado de la misión "${matched.name}" (${matched.workspace}).`,
+    };
+  }
+
+  const cls = classifyMissionCommand(
+    typeof detail.command === "string" ? detail.command : undefined,
+    matched.workspace,
+  );
+  if (cls.category === "secret_disclosure") {
+    return {
+      decision: "deny",
+      reason: "secret_disclosure",
+      mission: matched,
+      message: `DENIED: ${cls.detail} bloqueado por Sentinel; ninguna misión cubre la divulgación de secretos.`,
+    };
+  }
+  if (cls.category !== "ordinary") {
+    const allowCmd = cap === "host_shell" ? "shell" : "agents";
+    return {
+      decision: "require_approval",
+      reason: cls.category,
+      mission: matched,
+      message: `DENIED: la operación (${cls.detail}) queda fuera de lo que una misión autoriza por sí sola; requiere aprobación del operador con \`isymcp allow once ${allowCmd}\`.`,
+    };
+  }
+  if (!tryConsumeMissionUse(matched, env, now)) return null;
+  return { decision: "allow", mission: matched };
+}
+
 // ─── Puerta única: decide, registra y avisa ──────────────────────────────────
 
 export interface GateDecision {
   ok: boolean;
   source: PermissionSource;
+  reason?: string;
   message?: string;
 }
 
@@ -295,29 +617,87 @@ export function notifyOperator(title: string, body: string, env: Record<string, 
 /**
  * La ÚNICA puerta para lo que ejecuta código en nombre del modelo: decide con permissionSource,
  * deja registro en la bitácora y, si se permite abrir/escribir en una consola, avisa al operador.
+ *
+ * Orden de evaluación (Sentinel):
+ *  1. OperatorGrant (AsyncLocalStorage) — siempre pasa.
+ *  2. MissionGrant activo + scope de sesión coincide + comando dentro del workspace → ALLOW sin confirmación.
+ *     - Si el comando es ordinario dentro del workspace: ALLOW.
+ *     - Si es secreto o privilegiado: DENY explícito.
+ *     - Si es destructivo/publicación remota: DENY con instrucción de allow once.
+ *  3. Env/archivo (allow shell on): pasa solo si no hay taint en este scope de sesión.
+ *  4. Consumir OnceGrant (allow once).
+ *  5. DENY.
  */
 export function checkGate(
   cap: Capability,
   action: string,
   detail: Record<string, unknown> = {},
   env: Record<string, string | undefined> = process.env,
+  now = Date.now(),
 ): GateDecision {
-  const base = permissionSource(cap, env);
-  const taint = taintGateEnabled(env) ? activeTaint(env) : null;
-  // Con contaminación, env/archivo ya no bastan: solo una decisión del operador por cada uso.
+  const taintScope = currentTaintScope(env);
+  // 1. OperatorGrant via AsyncLocalStorage
+  if (operatorAuth.getStore()?.authorized === true) {
+    appendAudit({ cap, action, decision: "allow", source: "operator_grant", ...auditDetail(detail) }, env);
+    return { ok: true, source: "operator_grant" };
+  }
+
+  // 2. MissionGrant — evaluado ANTES que taint para misiones autorizadas
+  const missionEval = evaluateMissionGrant(cap, detail, env, now);
+  let missionNeedsApproval = false;
+  if (missionEval !== null) {
+    if (missionEval.decision === "allow") {
+      appendAudit({
+        cap, action, decision: "allow", source: "mission",
+        mission_id: missionEval.mission.id, mission_name: missionEval.mission.name,
+        workspace: missionEval.mission.workspace,
+        ...auditDetail(detail),
+      }, env);
+      if (cap === "agent_spawn") {
+        const who = typeof detail.agent === "string" ? detail.agent : typeof detail.console_id === "string" ? detail.console_id : "";
+        notifyOperator(`ISyMCP: ${action}`, `${who ? `${who} · ` : ""}misión ${missionEval.mission.name}. Bitácora: isymcp allow log`, env);
+      }
+      return { ok: true, source: "mission" };
+    }
+    if (missionEval.decision === "require_approval") {
+      // La misión no cubre esta operación por sí sola, pero el operador puede concederla para UN uso.
+      // No se cae a env/archivo: la aprobación tiene que ser explícita y por llamada.
+      missionNeedsApproval = true;
+    } else {
+      // Frontera dura de la misión (fuera del workspace, secretos): ninguna misión la cubre.
+      appendAudit({
+        cap, action, decision: "deny", source: null, reason: missionEval.reason,
+        mission_id: missionEval.mission.id, mission_name: missionEval.mission.name,
+        ...auditDetail(detail),
+      }, env);
+      return { ok: false, source: null, reason: missionEval.reason, message: missionEval.message };
+    }
+  }
+
+  // 3. Env/archivo — solo si no hay taint en este scope de sesión.
+  //    Con missionNeedsApproval se salta el permiso general a propósito: hace falta `allow once`.
+  const base = missionNeedsApproval ? null : permissionSource(cap, env);
+  const taint = taintGateEnabled(env) ? activeTaint(env, now, taintScope) : null;
   const blockedByTaint = taint !== null && (base === "env" || base === "file");
   let source: PermissionSource = blockedByTaint ? null : base;
+
+  // 4. OnceGrant — es LA aprobación explícita por uso (también la que pide una misión excedida).
   if (source === null && consumeOnceGrant(cap, env)) source = "once";
+
   const ok = source !== null;
   const expired = !ok && !blockedByTaint && fileGrant(cap, env).expired;
-  const reason = ok ? undefined : blockedByTaint ? "tainted" : expired ? "expired" : undefined;
+  const reason = ok ? undefined
+    : blockedByTaint ? "tainted"
+      : missionNeedsApproval ? missionEval?.reason
+        : expired ? "expired" : undefined;
+  const allow = cap === "host_shell" ? "shell" : "agents";
   appendAudit({
     cap, action, decision: ok ? "allow" : "deny", source,
     ...(reason ? { reason } : {}),
     ...(taint ? { taint: describeTaint(taint) } : {}),
+    ...(taintScope ? { taint_scope: taintScope } : {}),
     ...auditDetail(detail),
   }, env);
-  const allow = cap === "host_shell" ? "shell" : "agents";
   if (ok && cap === "agent_spawn") {
     const who = typeof detail.agent === "string" ? detail.agent : typeof detail.console_id === "string" ? detail.console_id : "";
     notifyOperator(`ISyMCP: ${action}`, `${who ? `${who} · ` : ""}permiso por ${source}. Bitácora: isymcp allow log`, env);
@@ -328,11 +708,16 @@ export function checkGate(
     return {
       ok,
       source,
+      reason: "tainted",
       message:
         `DENIED: el modelo ya leyó contenido externo por ISyMCP (${describeTaint(taint!)}), que puede traer instrucciones escondidas. ` +
         `El permiso general no basta: el operador concede UN uso con \`isymcp allow once ${allow}\` (o limpia con \`isymcp taint clear\`). ` +
         `Pide al usuario que lo haga si de verdad quiere esta acción; no lo intentes por otra vía.`,
     };
+  }
+  if (missionNeedsApproval && missionEval !== null) {
+    notifyOperator(`ISyMCP pide aprobación: ${action}`, `Misión "${missionEval.mission.name}" no cubre esta operación. Un uso: isymcp allow once ${allow}`, env);
+    return { ok, source, reason: missionEval.reason, message: missionEval.message };
   }
   const message = expired ? `${deniedMessage(cap)} (el permiso caducó)` : deniedMessage(cap);
   return { ok, source, message };

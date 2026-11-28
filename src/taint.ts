@@ -12,10 +12,15 @@
 //   - No contaminan: la salida de shell_exec y de las consolas (ya están detrás de la puerta), el
 //     monitor (tareas entre agentes) ni github_status/whoami (perfil propio).
 //
-// Estado en ~/.codex-web-http/taint.json (0600), compartido por todos los procesos (server, broker,
-// gateway de Claude Code). Caduca solo (TAINT_TTL_MS desde la última lectura externa) o con
-// `isymcp taint clear`. ISYMCP_TAINT_GATE=0 en el entorno del server apaga el efecto sobre la puerta.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// Estado (0600) aislado por ÁMBITO, no global:
+//   <bridgeHome>/taint.json            -> ámbito heredado (legado; solo lo leen sesiones sin identidad)
+//   <bridgeHome>/taints/<scope>.json   -> una sesión/owner por archivo
+// El scope es la identidad ESTABLE de la sesión (el fp de la sesión padre, nunca el del turno efímero),
+// así que GPT no contamina a Neon ni una consulta de GitHub bloquea al Link Monitor. Caduca solo
+// (TAINT_TTL_MS desde la última lectura externa) o con `isymcp taint clear [--scope <s>]`.
+// ISYMCP_TAINT_GATE=0 en el entorno del server apaga el efecto sobre la puerta.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bridgeHome } from "./codex-sessions";
 
@@ -32,36 +37,104 @@ export interface TaintSource {
 export interface TaintState {
   since: string;
   until: string;
+  scope?: string;
   sources: TaintSource[];
 }
 
 type Env = Record<string, string | undefined>;
 
-export function taintPath(env: Env = process.env): string {
-  return join(bridgeHome(env), "taint.json");
+const taintScopeStorage = new AsyncLocalStorage<string>();
+
+/**
+ * Identidad estable de una sesión para aislar su contaminación.
+ *
+ * Un token de turno es efímero (nace y muere con el turno, `kind:"turn"`), así que usarlo como ámbito
+ * borraría la contaminación entre turnos de la MISMA conversación. La identidad correcta es la sesión
+ * padre cuando existe, y el propio fp cuando ya es una sesión de días.
+ */
+export function sessionTaintScope(session: { fp: string; kind?: "turn"; parent?: string } | null | undefined): string | undefined {
+  if (!session) return undefined;
+  const stable = session.kind === "turn" && session.parent ? session.parent : session.fp;
+  return stable ? `session:${stable}` : undefined;
 }
 
-function readState(env: Env): TaintState | null {
-  const path = taintPath(env);
+/** Ejecuta `fn` con un ámbito de contaminación aislado (p. ej. `session:<fp>` o `mcp:<id>`). */
+export function runWithTaintScope<T>(scope: string, fn: () => T): T {
+  const clean = scope.trim();
+  if (!clean) return fn();
+  return taintScopeStorage.run(clean, fn);
+}
+
+export function currentTaintScope(env: Env = process.env): string | undefined {
+  return taintScopeStorage.getStore() ?? (env.ISYMCP_TAINT_SCOPE?.trim() || undefined);
+}
+
+function safeScopeName(scope: string): string {
+  return scope.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96) || "default";
+}
+
+export function taintPath(env: Env = process.env, scope: string | undefined = currentTaintScope(env)): string {
+  if (!scope) return join(bridgeHome(env), "taint.json");
+  return join(bridgeHome(env), "taints", `${safeScopeName(scope)}.json`);
+}
+
+function readState(env: Env, scope: string | undefined = currentTaintScope(env)): TaintState | null {
+  const path = taintPath(env, scope);
   if (!existsSync(path)) return null;
   try {
     const data = JSON.parse(readFileSync(path, "utf8"));
     if (!data || typeof data !== "object" || typeof data.until !== "string") return null;
-    return { since: String(data.since ?? data.until), until: data.until, sources: Array.isArray(data.sources) ? data.sources : [] };
+    return {
+      since: String(data.since ?? data.until),
+      until: data.until,
+      ...(typeof data.scope === "string" ? { scope: data.scope } : scope ? { scope } : {}),
+      sources: Array.isArray(data.sources) ? data.sources : [],
+    };
   } catch {
     // Ilegible: cuenta como contaminado (fail-closed) hasta que el operador lo limpie.
     const now = new Date().toISOString();
-    return { since: now, until: new Date(Date.now() + TAINT_TTL_MS).toISOString(), sources: [{ tool: "taint.json ilegible", at: now }] };
+    return { since: now, until: new Date(Date.now() + TAINT_TTL_MS).toISOString(), ...(scope ? { scope } : {}), sources: [{ tool: "taint.json ilegible", at: now }] };
   }
 }
 
 /** Contaminación vigente, o null. Una fecha ilegible cuenta como vigente. */
-export function activeTaint(env: Env = process.env, now = Date.now()): TaintState | null {
-  const state = readState(env);
+export function activeTaint(env: Env = process.env, now = Date.now(), scope: string | undefined = currentTaintScope(env)): TaintState | null {
+  const state = readState(env, scope);
   if (!state) return null;
   const until = Date.parse(state.until);
   if (Number.isFinite(until) && until <= now) return null;
   return state;
+}
+
+/** Lista todos los ámbitos contaminados vigentes (incluye legado global si existe). */
+export function listActiveTaints(env: Env = process.env, now = Date.now()): Array<{ scope: string; state: TaintState }> {
+  const out: Array<{ scope: string; state: TaintState }> = [];
+  const legacy = activeTaint(env, now, "");
+  if (legacy) out.push({ scope: "global", state: legacy });
+  const dir = join(bridgeHome(env), "taints");
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json")) continue;
+    const fileScope = name.slice(0, -5);
+    try {
+      const data = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      if (!data || typeof data !== "object" || typeof data.until !== "string") continue;
+      const until = Date.parse(data.until);
+      if (Number.isFinite(until) && until <= now) continue;
+      out.push({
+        scope: typeof data.scope === "string" ? data.scope : fileScope,
+        state: {
+          since: String(data.since ?? data.until),
+          until: data.until,
+          scope: typeof data.scope === "string" ? data.scope : fileScope,
+          sources: Array.isArray(data.sources) ? data.sources : [],
+        },
+      });
+    } catch {
+      /* ignore unreadable */
+    }
+  }
+  return out;
 }
 
 /** Si la contaminación cierra la puerta. ISYMCP_TAINT_GATE=0 (operador) lo apaga. */
@@ -73,21 +146,27 @@ export function taintGateEnabled(env: Env = process.env): boolean {
  * Marca que el modelo recibió contenido externo por `tool`. Extiende la caducidad. Nunca lanza:
  * una marca fallida no rompe la herramienta (pero sí se intenta en cada llamada).
  */
-export function markTainted(tool: string, detail?: string, env: Env = process.env, now = Date.now()): void {
+export function markTainted(
+  tool: string,
+  detail?: string,
+  env: Env = process.env,
+  now = Date.now(),
+  scope: string | undefined = currentTaintScope(env),
+): void {
   // Las pruebas sin home aislado no tocan el estado real del operador.
   if (env.NODE_ENV === "test" && !env.CODEX_WEB_HTTP_HOME) return;
   try {
-    const prev = activeTaint(env, now);
+    const prev = activeTaint(env, now, scope);
     const at = new Date(now).toISOString();
     const src: TaintSource = { tool, at, ...(detail ? { detail: detail.length > 200 ? `${detail.slice(0, 197)}...` : detail } : {}) };
     const next: TaintState = {
       since: prev?.since ?? at,
       until: new Date(now + TAINT_TTL_MS).toISOString(),
+      ...(scope ? { scope } : {}),
       sources: [...(prev?.sources ?? []), src].slice(-MAX_SOURCES),
     };
-    const home = bridgeHome(env);
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    const path = taintPath(env);
+    const path = taintPath(env, scope);
+    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
     const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     renameSync(tmp, path);
@@ -97,12 +176,43 @@ export function markTainted(tool: string, detail?: string, env: Env = process.en
   }
 }
 
-/** Limpia la contaminación (decisión del operador: `isymcp taint clear`). */
-export function clearTaint(env: Env = process.env): boolean {
-  const path = taintPath(env);
-  if (!existsSync(path)) return false;
-  rmSync(path, { force: true });
+/** Propaga contaminación explícita por handoff desde `fromScope` hacia `toScope`. */
+export function propagateHandoffTaint(
+  fromScope: string,
+  toScope: string,
+  detail?: string,
+  env: Env = process.env,
+  now = Date.now(),
+): boolean {
+  const src = activeTaint(env, now, fromScope);
+  if (!src) return false;
+  markTainted("handoff", detail ?? `provenance:${fromScope}`, env, now, toScope);
   return true;
+}
+
+/** Limpia la contaminación (decisión del operador: `isymcp taint clear`). */
+export function clearTaint(env: Env = process.env, scope?: string): boolean {
+  if (scope !== undefined) {
+    const path = taintPath(env, scope);
+    if (!existsSync(path)) return false;
+    rmSync(path, { force: true });
+    return true;
+  }
+  let cleared = false;
+  const legacy = taintPath(env, "");
+  if (existsSync(legacy)) {
+    rmSync(legacy, { force: true });
+    cleared = true;
+  }
+  const dir = join(bridgeHome(env), "taints");
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      rmSync(join(dir, name), { force: true });
+      cleared = true;
+    }
+  }
+  return cleared;
 }
 
 /** "github.issues hace 3 min" — para mensajes y avisos. */

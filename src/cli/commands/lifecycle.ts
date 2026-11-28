@@ -146,11 +146,11 @@ export const tunnelModule: CliModule = {
   names: ["tunnel"],
   async run(sub, rest, ctx) {
     if (isHelp(sub, rest)) {
-      console.log("uso: isymcp tunnel setup | connect | stop | status");
+      console.log("uso: isymcp tunnel setup | connect | stop | status | doctor");
       return;
     }
     if (sub === "setup") await tunnelSetup();
-    else if (sub === "connect" || sub === "stop" || sub === "status") tunnel(sub);
+    else if (sub === "connect" || sub === "stop" || sub === "status" || sub === "doctor") tunnel(sub);
     else { ctx.help(); process.exit(2); }
   },
 };
