@@ -164,3 +164,27 @@ export function isDeletableTarget(path: string, roots = allowedRoots()): { ok: b
   if (risk === "keep") return { ok: false, reason: `riesgo keep: ${classify(target).reason}` };
   return { ok: true };
 }
+
+/**
+ * Herencia de raíz: si escaneas un directorio que YA es caché o build
+ * (`~/.cache`, `node_modules`, `target`), sus hijos sin regla propia son parte
+ * de ese mismo artefacto. Sin esto, `disk_plan ~/.cache --profile safe` no
+ * propondría nada porque cada app inventa su propio nombre de subcarpeta.
+ * Las reglas explícitas (models, .git, toolchains) siempre ganan.
+ */
+export function inheritFromRoot(root: string, entry: { kind: Kind; risk: Risk; reason: string; regenerate: string | null }): {
+  kind: Kind;
+  risk: Risk;
+  reason: string;
+  regenerate: string | null;
+} {
+  const rootClass = classify(root);
+  if (rootClass.risk === "review" || rootClass.risk === "keep") return entry;
+  if (entry.kind !== "unknown") return entry;
+  return {
+    kind: rootClass.kind,
+    risk: rootClass.risk,
+    reason: `contenido de ${rootClass.kind === "cache" ? "un directorio de caché" : "un directorio de build"}; se reconstruye desde su raíz`,
+    regenerate: rootClass.regenerate,
+  };
+}

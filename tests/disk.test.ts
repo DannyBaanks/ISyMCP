@@ -1,7 +1,7 @@
 import { expect, test, describe, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { classify, isDeletableTarget, isAllowedPath } from "../src/disk/policy";
+import { classify, inheritFromRoot, isDeletableTarget, isAllowedPath } from "../src/disk/policy";
 import { buildPlan, planId, type PlanItem } from "../src/disk/plan";
 import { applyPlan } from "../src/disk/apply";
 import { scanTree, type Entry, type ScanResult } from "../src/disk/scan";
@@ -43,6 +43,16 @@ describe("policy", () => {
     expect(classify("/x/.cargo").risk).toBe("keep");
     expect(classify("/x/.rustup").risk).toBe("keep");
     expect(classify("/x/whatever").risk).toBe("review");
+  });
+
+  test("children of a cache/build root inherit its class, explicit rules still win", () => {
+    const child = { kind: "unknown" as const, risk: "review" as const, reason: "", regenerate: null };
+    expect(inheritFromRoot("/opt/x/.cache", child)).toMatchObject({ kind: "cache", risk: "safe" });
+    expect(inheritFromRoot("/opt/x/proj/node_modules", child)).toMatchObject({ kind: "build", risk: "regenerable" });
+    // Una regla explícita (models) no se sobrescribe, y una raíz que no es cache/build tampoco hereda.
+    const models = { kind: "data" as const, risk: "review" as const, reason: "", regenerate: null };
+    expect(inheritFromRoot("/opt/x/.cache", models)).toBe(models);
+    expect(inheritFromRoot("/opt/x", child)).toBe(child);
   });
 
   test("keeps deletion inside allowed roots and refuses shallow/system paths", () => {

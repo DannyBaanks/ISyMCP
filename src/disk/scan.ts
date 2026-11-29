@@ -3,7 +3,7 @@
 import { statfsSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { classify, type Classification } from "./policy";
+import { classify, inheritFromRoot, type Classification } from "./policy";
 
 export interface Entry {
   path: string;
@@ -96,7 +96,7 @@ export async function scanTree(root: string, depth: number, timeoutMs = 180_000)
     const bytes = Number(line.slice(0, tab));
     const path = line.slice(tab + 1);
     if (!Number.isFinite(bytes) || !path || resolve(path) === target) continue;
-    const info = classify(path);
+    const info = inheritFromRoot(target, classify(path));
     entries.push({ path, name: basename(path), bytes, ...info });
   }
   entries.sort((a, b) => b.bytes - a.bytes);
