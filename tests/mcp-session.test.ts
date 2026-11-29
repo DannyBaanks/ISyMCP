@@ -50,6 +50,12 @@ describe("MCP con session tokens (vivo)", () => {
     });
     expect(payload.executed).toBe(false);
     expect(String(payload.stderr)).toContain("V1 stub");
+    // El recibo debe decir QUÉ backend lo emitió: sin esto, un stub de otra
+    // máquina/túnel es indistinguible del nuestro (diagnóstico 2026-11-29).
+    const server = payload.server as Record<string, unknown>;
+    expect(server.home).toBe(home);
+    expect(typeof server.pid).toBe("number");
+    expect(String(server.host).length).toBeGreaterThan(0);
   }, 30_000);
 
   test("read-only ejecuta y NO puede escribir", async () => {

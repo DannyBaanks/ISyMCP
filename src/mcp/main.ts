@@ -26,6 +26,7 @@
 // desconocido conserva el comportamiento stub (compat OpenISy).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { basename, extname, join } from "node:path";
@@ -88,6 +89,25 @@ if (contract !== "native" && contract !== "safe") {
 const brokerSocketPath = option("--broker-socket", "") || defaultBrokerSocketPath();
 const isReadOnly = args.includes("--readonly") || process.env.ISYMCP_READONLY === "true";
 
+/**
+ * Identidad efectiva del backend que responde.
+ *
+ * Un `-32602 Tool not found` o un recibo stub solo son diagnosticables si la
+ * respuesta dice QUIÉN contestó. Con varios backends/túneles/máquinas en la
+ * misma conversación, el payload debe nombrar host, PID y home; si no, se
+ * atribuye a ciegas (diagnóstico 2026-11-29: el stub no decía de dónde salía).
+ */
+function serverIdentity() {
+  return {
+    pid: process.pid,
+    host: hostname(),
+    home: bridgeHome(),
+    contract,
+    readonly: isReadOnly,
+    broker_socket: brokerSocketPath,
+  };
+}
+
 const turnKey = contract === "safe" ? "request_id" : "turn_token";
 
 /** Shapes registradas y anunciadas salen del catalogo: una sola fuente. */
@@ -126,7 +146,7 @@ function jsonText(payload: unknown) {
 
 function fail(reason: string, extra: Record<string, unknown> = {}) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify({ error: reason, ...extra }) }],
+    content: [{ type: "text" as const, text: JSON.stringify({ error: reason, server: serverIdentity(), ...extra }) }],
     isError: true as const,
   };
 }
@@ -616,6 +636,7 @@ function sessionInventory(session: CodexSession) {
     tools: [...CODEX_TOOLS],
     server_tools: serverToolNames(),
     tool_catalog_note: CATALOG_NOTE,
+    server: serverIdentity(),
     capabilities: capabilities(contract),
     source: "codex-web-http sessions",
     sandbox: sandboxLabel(session),
@@ -800,8 +821,9 @@ server.registerTool(
       receipt: "V1: broker no implementado; comando recibido y registrado",
       executed: false,
       stdout: "",
-      stderr: "broker not connected (V1 stub)",
+      stderr: "broker not connected (V1 stub): turn_token desconocido en este backend",
       exit_code: null,
+      server: serverIdentity(),
     });
   }),
 );
@@ -825,7 +847,7 @@ server.registerTool(
       return jsonText({ completed: true, session: sessionMeta(session), live_execs_killed: killed });
     }
     if (isQueueLeaseToken(token)) return runQueueLeaseTool("codex_turn_complete", token, input);
-    return jsonText({ completed: true, turn_token: token });
+    return jsonText({ completed: true, turn_token: token, server: serverIdentity() });
   }),
 );
 
@@ -848,6 +870,7 @@ server.registerTool(
       tools: [],
       server_tools: serverToolNames(),
       tool_catalog_note: CATALOG_NOTE,
+      server: serverIdentity(),
       source: "codex-web-http V1 stub",
       reason: `${turnKey} no corresponde a una sesion registrada: en modo stub nada es ejecutable (isymcp session mint --cwd <dir> --write)`,
     });
