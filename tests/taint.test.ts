@@ -58,7 +58,23 @@ describe("contaminación", () => {
 });
 
 describe("la puerta con contaminación", () => {
-  it("TN-04: el permiso general (archivo o env) ya no basta y el mensaje dice qué hacer", () => {
+  // Política vigente desde 2026-11-28: el taint se REGISTRA y se puede consultar, pero ya no bloquea
+  // salvo que el operador lo encienda (ISYMCP_TAINT_GATE=1). Antes convertía un permiso general en uno
+  // de un solo uso por llamada, y eso frenaba nuestro propio trabajo.
+  it("TN-04: sin enceder el gate, el permiso general sigue valiendo aunque haya contaminación", () => {
+    setPermission("host_shell", true, process.env, 60_000);
+    markTainted("github.issues", "evil/repo");
+    const d = checkGate("host_shell", "shell_exec", { command: "id" });
+    expect(d.ok).toBe(true);
+    expect(d.source).toBe("file");
+    // El taint queda registrado en la bitácora: la señal no se pierde, solo no bloquea.
+    const last = readAudit(1)[0]!;
+    expect(String(last.taint)).toContain("github.issues");
+    expect(last.decision).toBe("allow");
+  });
+
+  it("TN-04b: con el gate encendido, el permiso general ya no basta y el mensaje dice qué hacer", () => {
+    process.env.ISYMCP_TAINT_GATE = "1";
     setPermission("host_shell", true, process.env, 60_000);
     expect(checkGate("host_shell", "shell_exec", { command: "id" }).ok).toBe(true);
     markTainted("github.issues", "evil/repo");
@@ -71,9 +87,13 @@ describe("la puerta con contaminación", () => {
     const last = readAudit(1)[0]!;
     expect([last.decision, last.reason]).toEqual(["deny", "tainted"]);
     expect(String(last.taint)).toContain("github.issues");
+    delete process.env.ISYMCP_TAINT_GATE;
   });
 
+  // `allow once` sigue siendo la vía de aprobación puntual (p. ej. con el gate encendido o para una
+  // operación fuera de misión). Con el gate apagado ya no hace falta para lo ordinario.
   it("TN-05: allow once deja pasar exactamente UN uso, del cap pedido", () => {
+    process.env.ISYMCP_TAINT_GATE = "1";
     setPermission("agent_spawn", true, process.env, 60_000);
     markTainted("media_info", "media_1");
     grantOnce("agent_spawn");
@@ -81,6 +101,7 @@ describe("la puerta con contaminación", () => {
     expect(checkGate("agent_spawn", "tui.spawn", { agent: "claude" })).toEqual({ ok: true, source: "once" });
     expect(checkGate("agent_spawn", "tui.spawn", { agent: "claude" }).ok).toBe(false);
     expect(pendingOnceGrants("agent_spawn")).toEqual([]);
+    delete process.env.ISYMCP_TAINT_GATE;
   });
 
   it("TN-06: --uses N da N usos; caducado no sirve y se descarta", () => {
@@ -107,15 +128,18 @@ describe("la puerta con contaminación", () => {
     expect(runWithOperatorAuthorization(() => checkGate("host_shell", "shell_exec", {}))).toEqual({ ok: true, source: "operator_grant" });
   });
 
-  it("TN-09: ISYMCP_TAINT_GATE=0 (operador) apaga el efecto; clear también", () => {
+  it("TN-09: el gate está apagado por defecto y solo ISYMCP_TAINT_GATE=1 lo enciende", () => {
     setPermission("host_shell", true, process.env, 60_000);
     markTainted("github_api", "/repos/o/r/issues");
-    process.env.ISYMCP_TAINT_GATE = "0";
+    // Por defecto (sin la variable) no bloquea.
     expect(checkGate("host_shell", "shell_exec", {}).source).toBe("file");
-    delete process.env.ISYMCP_TAINT_GATE;
+    // Encendido explícitamente, sí bloquea; y `clear` lo vuelve a abrir.
+    process.env.ISYMCP_TAINT_GATE = "1";
+    delete process.env.ISYMCP_ALLOW_HOST_SHELL;
     expect(checkGate("host_shell", "shell_exec", {}).ok).toBe(false);
     clearTaint();
     expect(checkGate("host_shell", "shell_exec", {}).source).toBe("file");
+    delete process.env.ISYMCP_TAINT_GATE;
   });
 
   it("TN-10: dos consumidores a la vez no gastan el mismo uso dos veces", async () => {

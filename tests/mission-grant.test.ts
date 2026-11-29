@@ -100,11 +100,17 @@ describe("G3: una misión autorizada trabaja sin confirmaciones repetitivas", ()
 });
 
 describe("G4/G5: la misión no amplía lo que no le corresponde", () => {
-  it("MG-08: una operación fuera del workspace sigue bloqueada", () => {
+  it("MG-08: salir del workspace no es callejón sin salida: pide aprobación y `allow once` la concede", () => {
     createMissionGrant({ name: "acotada", ownerFp: "*", workspace: ws });
     const d = checkGate("host_shell", "shell_exec", { command: "ls", cwd: outside, requested_cwd: outside });
     expect(d.ok).toBe(false);
     expect(d.reason).toBe("outside_workspace");
+    // El mensaje debe decir CÓMO continuar: antes era DENY duro y no había salida.
+    expect(d.message).toContain("allow once shell");
+    grantOnce("host_shell", process.env, { uses: 1, ttlMs: 5 * 60_000 });
+    const approved = checkGate("host_shell", "shell_exec", { command: "ls", cwd: outside, requested_cwd: outside });
+    expect(approved.ok).toBe(true);
+    expect(approved.source).toBe("once");
   });
 
   it("MG-09: una ruta absoluta fuera del workspace dentro de un comando también se bloquea", () => {

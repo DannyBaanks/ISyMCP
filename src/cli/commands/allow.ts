@@ -142,7 +142,7 @@ function showTaint(T: TaintModule, broad: boolean): void {
   }
   for (const { scope, state } of all) {
     const until = new Date(state.until).toLocaleTimeString();
-    const gate = T.taintGateEnabled() ? "" : " · ISYMCP_TAINT_GATE=0: no cierra la puerta";
+    const gate = T.taintGateEnabled() ? " · gate ENCENDIDO" : " · solo registro (ISYMCP_TAINT_GATE=1 lo enciende)";
     const label = scope === "global" ? T.describeTaint(state) : `[${scope}] ${T.describeTaint(state)}`;
     console.log(`  ⚠ contaminado ${label} · hasta las ${until}${gate}`);
   }

@@ -18,7 +18,7 @@
 // El scope es la identidad ESTABLE de la sesión (el fp de la sesión padre, nunca el del turno efímero),
 // así que GPT no contamina a Neon ni una consulta de GitHub bloquea al Link Monitor. Caduca solo
 // (TAINT_TTL_MS desde la última lectura externa) o con `isymcp taint clear [--scope <s>]`.
-// ISYMCP_TAINT_GATE=0 en el entorno del server apaga el efecto sobre la puerta.
+// El efecto sobre la puerta está APAGADO por defecto; ISYMCP_TAINT_GATE=1 lo enciende (2026-11-28).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -137,9 +137,17 @@ export function listActiveTaints(env: Env = process.env, now = Date.now()): Arra
   return out;
 }
 
-/** Si la contaminación cierra la puerta. ISYMCP_TAINT_GATE=0 (operador) lo apaga. */
+/**
+ * Si la contaminación cierra la puerta. **Apagada por defecto** (`ISYMCP_TAINT_GATE=1` la enciende).
+ *
+ * Decisión del operador (2026-11-28): el taint era el mayor freno para nuestro propio trabajo —
+ * convertir un permiso general en uno de UN uso por cada llamada. El taint se sigue REGISTRANDO y
+ * se puede consultar (`isymcp taint status`), y el ámbito por sesión sigue funcionando; simplemente
+ * ya no bloquea salvo que se pida explícitamente. Para un sistema de un externo, encender con
+ * ISYMCP_TAINT_GATE=1.
+ */
 export function taintGateEnabled(env: Env = process.env): boolean {
-  return env.ISYMCP_TAINT_GATE !== "0";
+  return env.ISYMCP_TAINT_GATE === "1";
 }
 
 /**

@@ -18,8 +18,22 @@ function makeTmp(prefix: string): string {
   return d;
 }
 
-afterEach(() => {
-  while (cleanupDirs.length) rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+afterEach(async () => {
+  // En Windows un proceso hijo recién lanzado mantiene el directorio tomado unos ms (EBUSY) y el
+  // `rm` sincrónico tiraba el test aunque las aserciones hubieran pasado. Se reintenta con espera,
+  // que es lo que hace falta aquí: el fallo era de limpieza, no de comportamiento.
+  while (cleanupDirs.length) {
+    const dir = cleanupDirs.pop()!;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EBUSY" || attempt === 9) throw err;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  }
 });
 
 describe("CLI + Universal Gateway para hive, link y compute", () => {
@@ -127,13 +141,26 @@ describe("CLI + Universal Gateway para hive, link y compute", () => {
       expect(taint).not.toBeNull();
       expect(taint!.sources.some((s) => s.tool === "compute.status")).toBe(true);
 
-      // 4. Con taint activo, ISYMCP_ALLOW_HOST_SHELL=1 ya no basta para compute.submit
+      // 4. Por defecto el taint se registra pero NO bloquea (política 2026-11-28). Se comprueba la
+      //    DECISIÓN de la puerta, no el éxito del hijo remoto: ese submit real dejaba un proceso vivo
+      //    que en Windows bloqueaba el directorio temporal del afterEach (EBUSY), y aquí no se mide eso.
+      const allowedAfterTaint = await submitAction.handler!(
+        { peer: pair.peer.office_id, argv: [process.execPath, "-e", "console.log('after-taint')"] },
+        "compute.submit",
+      );
+      // Diagnóstico para CI: el mensaje debe decir POR QUÉ si algo va mal (en el log de windows-host
+      // solo se veía "expected false to be true", sin contexto).
+      const afterErr = String(allowedAfterTaint.error ?? "").slice(0, 300);
+      expect({ denied: afterErr.includes("DENIED"), error: afterErr }).toEqual({ denied: false, error: afterErr });
+      // 5. Con el gate encendido no basta el permiso general: la protección existe y se pide.
+      process.env.ISYMCP_TAINT_GATE = "1";
       const blockedAfterTaint = await submitAction.handler!(
         { peer: pair.peer.office_id, argv: [process.execPath, "-e", "console.log('after-taint')"] },
         "compute.submit",
       );
       expect(blockedAfterTaint.ok).toBe(false);
       expect(String(blockedAfterTaint.error)).toContain("DENIED");
+      delete process.env.ISYMCP_TAINT_GATE;
     } finally {
       server.close();
       if (prevHome === undefined) delete process.env.CODEX_WEB_HTTP_HOME;

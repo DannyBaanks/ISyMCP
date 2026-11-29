@@ -64,11 +64,18 @@ describe("G1/G2: aislamiento entre agentes independientes", () => {
     // El Link Monitor y Compute conservan su propio permiso general: su taint es suyo, no ajeno.
     const link = runWithTaintScope("session:link", () => checkGate("host_shell", "compute_run", { cwd: "/tmp" }));
     const compute = runWithTaintScope("session:compute", () => checkGate("host_shell", "compute_run", { cwd: "/tmp" }));
-    // Compute no leyó nada: no hay taint en su ámbito y el permiso general pasa.
+    // Ninguno se ve afectado por el taint del otro: cada uno conserva su permiso general.
     expect(compute.ok).toBe(true);
-    // Link sí leyó medios, así que SU propia puerta exige aprobación: eso es aislamiento correcto.
-    expect(link.ok).toBe(false);
-    expect(link.reason).toBe("tainted");
+    expect(link.ok).toBe(true);
+    // El aislamiento se demuestra donde importa: con el gate ENCENDIDO, el taint de Link frena a Link
+    // pero no a Compute (su ámbito está limpio).
+    process.env.ISYMCP_TAINT_GATE = "1";
+    const linkGated = runWithTaintScope("session:link", () => checkGate("host_shell", "compute_run", { cwd: "/tmp" }));
+    const computeGated = runWithTaintScope("session:compute", () => checkGate("host_shell", "compute_run", { cwd: "/tmp" }));
+    expect(linkGated.ok).toBe(false);
+    expect(linkGated.reason).toBe("tainted");
+    expect(computeGated.ok).toBe(true);
+    delete process.env.ISYMCP_TAINT_GATE;
   });
 
   it("TS-05: una reconexión de la misma sesión conserva su contaminación", () => {
