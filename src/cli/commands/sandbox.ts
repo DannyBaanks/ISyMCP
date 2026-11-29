@@ -153,6 +153,11 @@ export function buildSandboxAgentPrompt(opts: SandboxPromptOptions): string {
   } else {
     execLines.push("   - `shell_exec` está apagado en esta sesión: trabaja únicamente con `codex_exec` (y `codex_apply_patch` si es writable) dentro del sandbox.");
   }
+  if (hasShell) {
+    execLines.push(
+      "   - Si una tool responde `-32602`/`Tool ... not found`, el catálogo del conector está desincronizado: no la reintentes; sigue con `codex_exec` y pide refrescar/reconectar el conector. `codex_tool_inventory.server_tools` lista lo que el servidor sí anuncia.",
+    );
+  }
   sections.push(execLines.join("\n"));
 
   const defaultTask = hasShell && opts.tools.isymem && opts.tools.rtk

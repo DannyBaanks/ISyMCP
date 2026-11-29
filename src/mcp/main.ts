@@ -101,6 +101,25 @@ const server = new McpServer({
   instructions: buildInstructions(contract),
 });
 
+/**
+ * Nombres que este proceso anuncia en `tools/list`.
+ *
+ * `codex_tool_inventory` debe poder decir la verdad completa: `tools` son las
+ * nativas `codex_*` (contrato), pero el servidor registra además `shell_exec`,
+ * medios, GitHub, etc. Si el cliente responde `-32602 Tool <x> not found` a una
+ * tool que aquí sí existe, su catálogo está desincronizado y el modelo necesita
+ * saberlo sin adivinar. Se instrumenta `registerTool` en vez de leer internals
+ * privados del SDK, que cambian entre versiones.
+ */
+const registeredTools = new Set<string>();
+{
+  const original = server.registerTool.bind(server) as (...args: any[]) => unknown;
+  (server as unknown as { registerTool: (...args: any[]) => unknown }).registerTool = (name: string, ...rest: any[]) => {
+    registeredTools.add(name);
+    return original(name, ...rest);
+  };
+}
+
 function jsonText(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
 }
@@ -575,11 +594,28 @@ async function runWriteStdin(session: CodexSession, input: Record<string, unknow
   });
 }
 
+/**
+ * Nota de catálogo para el modelo. `tools` (8 nativas) no es el catálogo del
+ * conector: el proceso registra más tools y el cliente pudo cachear menos. Un
+ * `-32602 Tool <x> not found` con la tool presente aquí es desincronización del
+ * cliente, no del servidor.
+ */
+const CATALOG_NOTE =
+  "tools = nativas codex_* del contrato. server_tools = TODO lo que este proceso anuncia en tools/list. " +
+  "Si el cliente responde -32602 (Tool ... not found) a una tool listada en server_tools, su catálogo está " +
+  "desincronizado: refresca/reconecta el conector y, mientras tanto, usa codex_exec o codex_tool_call.";
+
+function serverToolNames(): string[] {
+  return [...registeredTools].sort();
+}
+
 /** Inventario real de la sesion: solo tools ejecutables, con capacidades. */
 function sessionInventory(session: CodexSession) {
   return jsonText({
     session: sessionMeta(session),
     tools: [...CODEX_TOOLS],
+    server_tools: serverToolNames(),
+    tool_catalog_note: CATALOG_NOTE,
     capabilities: capabilities(contract),
     source: "codex-web-http sessions",
     sandbox: sandboxLabel(session),
@@ -810,6 +846,8 @@ server.registerTool(
     // tools que no corren; se dice como conseguir una sesion real.
     return jsonText({
       tools: [],
+      server_tools: serverToolNames(),
+      tool_catalog_note: CATALOG_NOTE,
       source: "codex-web-http V1 stub",
       reason: `${turnKey} no corresponde a una sesion registrada: en modo stub nada es ejecutable (isymcp session mint --cwd <dir> --write)`,
     });

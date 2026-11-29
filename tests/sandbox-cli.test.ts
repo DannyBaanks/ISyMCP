@@ -40,6 +40,9 @@ describe("isymcp sandbox CLI", () => {
     expect(prompt).toContain("rtk gain");
     expect(prompt).toContain("ziggrep");
     expect(prompt).toContain("bwrap-workspace-write");
+    // Fallback honesto: el catálogo del conector puede estar desincronizado.
+    expect(prompt).toContain("-32602");
+    expect(prompt).toContain("codex_tool_inventory.server_tools");
   });
 
   it("SB-02: sandbox exec --no-up --json crea sesión rw + enciende shell_exec y sandbox stop lo limpia todo", () => {
