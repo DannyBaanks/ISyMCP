@@ -119,6 +119,12 @@ const server = new McpServer({
   icons: [serverIcon()],
 }, {
   instructions: buildInstructions(contract),
+  // ChatGPT guarda un SNAPSHOT del catalogo al conectar (Write 10 / Read 13 congelado mientras el
+  // servidor anuncia 45). El protocolo MCP contempla avisar del cambio: se anuncia la capability
+  // y se emite notifications/tools/list_changed al terminar de registrar. OpenAI no documenta que
+  // lo atienda (su ruta oficial es el boton Refresh del plugin), pero es inocuo para el cliente
+  // que no lo soporta y es el unico mecanismo automatico que existe.
+  capabilities: { tools: { listChanged: true } },
 });
 
 /**
@@ -1101,6 +1107,42 @@ server.resource(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
+// Traza de `tools/list`: antes solo se trazaba tools/call, asi que cuando ChatGPT dice que
+// "refresco el catalogo" no habia forma de saber si el pedido llego a ESTE backend (un Refresh que
+// no llega es un snapshot viejo en la nube; uno que llega y devuelve 45 es filtro de alla). Se
+// envuelve el transport (API publica) y no internals del SDK: se recuerda el id de cada
+// tools/list que entra y se traza la respuesta cuando sale.
+{
+  const t = transport as unknown as {
+    onmessage?: (m: unknown, extra?: unknown) => void;
+    send: (m: unknown) => Promise<void>;
+  };
+  const listIds = new Set<number | string>();
+  const origOn = t.onmessage?.bind(t);
+  if (origOn) {
+    t.onmessage = (m, extra) => {
+      const msg = m as { id?: number | string; method?: string };
+      if (msg?.method === "tools/list" && msg.id !== undefined) listIds.add(msg.id);
+      return origOn(m, extra);
+    };
+  }
+  const origSend = t.send.bind(t);
+  t.send = async (m) => {
+    const msg = m as { id?: number | string; result?: { tools?: { name: string }[] } };
+    if (msg?.id !== undefined && listIds.delete(msg.id)) {
+      const names = Array.isArray(msg.result?.tools) ? msg.result!.tools!.map((x) => x.name) : [];
+      trace("tools.list", { pid: process.pid, count: names.length, has_shell_exec: names.includes("shell_exec") });
+    }
+    return origSend(m);
+  };
+}
+// Todas las tools ya estan registradas: aviso estandar de que el catalogo puede diferir del snapshot.
+try {
+  await server.sendToolListChanged();
+  trace("tools.list_changed", { pid: process.pid, tools: registeredTools.size });
+} catch (err) {
+  console.error(`[codex-web-http MCP] list_changed no emitido: ${String(err)}`);
+}
 console.error(`[codex-web-http MCP] contract=${contract} broker=${brokerSocketPath} sandbox=${sandboxAvailable() ? sandboxLabel({
   writable: false }) : "unavailable"}`);
 trace("startup", { pid: process.pid, contract, sandbox: sandboxAvailable() ? sandboxLabel({ writable: false }) : "unavailable" });
