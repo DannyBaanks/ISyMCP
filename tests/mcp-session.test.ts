@@ -43,13 +43,21 @@ function callTool(
 // ninguna comprobacion: solo deja de medir la velocidad del host. Mismo criterio que
 // tests/media-export.test.ts y que el presupuesto propio de "timeout de exec" abajo.
 describe("MCP con session tokens (vivo)", () => {
-  test("token desconocido conserva el stub de compat", async () => {
+  // El stub V1 ("broker not connected") se retiro el 2026-11-28: decia "token desconocido"
+  // tanto para un token que nunca existio como para uno caducado a los 15 min, y esa
+  // ambiguedad hizo buscar la causa en permisos, workspace y conector durante semanas.
+  // Ahora codex_exec devuelve el mismo diagnostico tipado que codex_turn_start.
+  test("token desconocido devuelve diagnóstico tipado, no un stub", async () => {
     const payload = await callTool("codex_exec", {
       turn_token: "token-desconocido-de-mas-de-veinte-chars",
       command: ["true"],
     });
     expect(payload.executed).toBe(false);
-    expect(String(payload.stderr)).toContain("V1 stub");
+    expect(String(payload.error)).toContain("SESSION_NOT_FOUND");
+    expect(payload.stderr).toBeUndefined();
+    const diagnosis = payload.diagnosis as Record<string, unknown>;
+    expect(diagnosis.session_state).toBe("absent");
+    expect(diagnosis.error_code).toBe("SESSION_NOT_FOUND");
     // El recibo debe decir QUÉ backend lo emitió: sin esto, un stub de otra
     // máquina/túnel es indistinguible del nuestro (diagnóstico 2026-11-29).
     const server = payload.server as Record<string, unknown>;

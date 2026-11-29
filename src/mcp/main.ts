@@ -830,15 +830,20 @@ server.registerTool(
     if (session?.nativeOwner) return routeNativeTool(session, "codex_exec", input, contract as "native" | "safe");
     if (session) return runExec(session, input.command, input.cwd, input.background, input.capture_ms);
     if (isQueueLeaseToken(token)) return runQueueLeaseTool("codex_exec", token, input);
-    const command = input.command as string[];
-    return jsonText({
+    // TOKEN NO ATENDIBLE POR ESTE BACKEND: mismo diagnóstico tipado que codex_turn_start.
+    // El stub V1 ("broker not connected") mentía sobre la causa: un token de turno caducado a
+    // los 15 min se veía idéntico a un backend equivocado, y esa ambigüedad mandó el diagnóstico
+    // hacia permisos/workspace/conector durante semanas (2026-11-28, @fail#e60c).
+    const diagnosis = sessionDiagnosis(token);
+    recordError("codex_exec", String(diagnosis.error_code ?? "turn_token_unknown"), {
+      session: null,
+      code: bridgeErrorCodeFor(String(diagnosis.error_code ?? "")),
+    });
+    return fail(describeMissingSession(token), {
       turn_token: token,
-      requested: command,
-      receipt: "V1: broker no implementado; comando recibido y registrado",
+      requested: input.command,
       executed: false,
-      stdout: "",
-      stderr: "broker not connected (V1 stub): turn_token desconocido en este backend",
-      exit_code: null,
+      diagnosis,
       server: serverIdentity(),
     });
   }),

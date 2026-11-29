@@ -203,6 +203,31 @@ describe("confinamiento de paths", () => {
     for (const [candidate, expected] of cases) expect(resolveWithin(root, candidate)).toBe(expected);
   });
 
+  // Renovacion deslizante (2026-11-28, @fail#e60c): un token de turno que se usa no debe
+  // morir a los 15 min a mitad de conversacion, porque el sintoma que ve el modelo
+  // ("token desconocido") es indistinguible de un backend equivocado.
+  test("un token de turno en uso se renueva solo", () => {
+    const parent = mintSession(workspace, { label: "renovacion" });
+    // 3 s de vida: queda menos de la mitad del TTL, asi que el primer uso lo renueva.
+    const turn = mintTurnToken(parent.fp, "t1", 0.05);
+    const before = Date.parse(String(turn.expiresAt));
+    const seen = findSessionByToken(turn.token);
+    expect(seen).not.toBeNull();
+    const after = Date.parse(String(seen!.expiresAt));
+    expect(after).toBeGreaterThan(before);
+    expect(after).toBeLessThanOrEqual(Date.parse(String(parent.expiresAt)));
+    // Y queda persistido: otro proceso lo ve igual.
+    const stored = readSessions().find((s) => s.token === turn.token);
+    expect(Date.parse(String(stored!.expiresAt))).toBe(after);
+  });
+
+  test("un token ya caducado NO se resucita al usarlo", async () => {
+    const parent = mintSession(workspace, { label: "caducado" });
+    const turn = mintTurnToken(parent.fp, "t2", 0.0005); // ~30 ms
+    await Bun.sleep(120);
+    expect(findSessionByToken(turn.token)).toBeNull();
+  });
+
   test("patchPaths extrae diff unificado y detecta formato Codex", () => {
     const unified = [
       "--- a/src/a.ts",
