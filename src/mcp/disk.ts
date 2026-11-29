@@ -1,0 +1,21 @@
+// src/mcp/disk.ts — Servidor MCP stdio dedicado `isymcp-disk` (cero Electron).
+// Informe, plan y limpieza de disco headless: reemplaza la GUI de Baobab.
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { registerDiskTools } from "../disk/register";
+import { allowedRoots } from "../disk/policy";
+import { serverIcon } from "./icon";
+
+const server = new McpServer(
+  { name: "isymcp-disk", version: "1.0.0", icons: [serverIcon()] },
+  {
+    instructions:
+      "Analiza y limpia disco sin GUI. Flujo: disk_report (qué ocupa cuánto, solo lectura) -> disk_plan (manifiesto con riesgo y " +
+      "comando de reconstrucción, devuelve plan_id) -> revisar con el usuario -> disk_apply (dry-run por defecto, confirm=true para " +
+      "borrar). disk_apply solo borra items de un plan persistido y dentro de las raíces permitidas: " +
+      allowedRoots().join(", ") +
+      ". Nunca borres sin que el usuario apruebe el manifiesto; los planes marcan como `keep` el historial git, toolchains y datos de usuario.",
+  },
+);
+registerDiskTools(server);
+await server.connect(new StdioServerTransport());
