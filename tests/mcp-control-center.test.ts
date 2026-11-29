@@ -128,7 +128,15 @@ describe("MCP Control Center Tools — End-to-End stdio Suite", () => {
     expect(names).toContain("isymcp_get_protocol");
 
     const overviewTool = tools.find((t) => t.name === "isymcp_get_overview");
-    expect(overviewTool?.annotations?.readOnlyHint).toBe(true);
+    // main.ts quita `annotations` del ANUNCIO (ChatGPT descarta toda tool que las lleva; ver
+    // fix/drop-tool-annotations). Las hints siguen en el registro y las verifica CC-MCP-02;
+    // con ISYMCP_TOOL_ANNOTATIONS=1 el anuncio las conserva.
+    if (process.env.ISYMCP_TOOL_ANNOTATIONS === "1") {
+      expect(overviewTool?.annotations?.readOnlyHint).toBe(true);
+    } else {
+      expect(overviewTool).toBeDefined();
+      expect(overviewTool?.annotations).toBeUndefined();
+    }
   });
 
   it("CC-MCP-08: invokes isymcp_get_overview via tools/call over live stdio", async () => {

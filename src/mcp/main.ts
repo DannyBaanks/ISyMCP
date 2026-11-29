@@ -140,8 +140,18 @@ const server = new McpServer({
 const registeredTools = new Set<string>();
 {
   const original = server.registerTool.bind(server) as (...args: any[]) => unknown;
+  // ChatGPT descarta SILENCIOSAMENTE toda tool cuyo tools/list lleva `annotations` (medido
+  // 2026-11-28: 23 presentes sin annotations, 22 ausentes con annotations; OpenAI pidio el
+  // catalogo 2 veces y recibio 45). Las hints (readOnlyHint, destructiveHint...) son
+  // informativas y ningun cliente de esta maquina las usa para decidir nada: se quitan del
+  // anuncio para que el catalogo entre completo. ISYMCP_TOOL_ANNOTATIONS=1 las conserva.
+  const keepAnnotations = process.env.ISYMCP_TOOL_ANNOTATIONS === "1";
   (server as unknown as { registerTool: (...args: any[]) => unknown }).registerTool = (name: string, ...rest: any[]) => {
     registeredTools.add(name);
+    if (!keepAnnotations && rest[0] && typeof rest[0] === "object" && "annotations" in (rest[0] as object)) {
+      const { annotations: _dropped, ...config } = rest[0] as Record<string, unknown>;
+      return original(name, config, ...rest.slice(1));
+    }
     return original(name, ...rest);
   };
 }
