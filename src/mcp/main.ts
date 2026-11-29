@@ -711,10 +711,17 @@ async function dispatchTool(session: CodexSession, tool: "codex_exec" | "codex_w
 
 async function runToolCall(session: CodexSession, input: Record<string, unknown>) {
   const wire = String(input.wire_name ?? "");
+  // shell_exec por esta via: ChatGPT expone el contrato codex_* y NO siempre anuncia
+  // shell_exec en su catalogo, asi que el modelo se quedaba sin acceso al host y el
+  // unico camino era codex_exec (sandbox). Reproducido 2026-11-29: la tool directa
+  // existia en tools/list (has_shell_exec:true) pero el modelo no la veia, y
+  // codex_tool_call("shell_exec") devolvia "tool no soportada por el harness".
+  // Se ejecuta con la MISMA identidad de sesion y la MISMA puerta que la tool directa.
+  const isShell = wire === "shell_exec" || wire === "shell";
   const tool = WIRE_ALIASES[wire] as ToolName | undefined;
-  if (!tool || (tool !== "codex_exec" && tool !== "codex_write_stdin" && tool !== "codex_apply_patch" && tool !== "codex_view_image" &&
-    tool !== "codex_tool_inventory")) {
-    return fail(`tool no soportada por el harness: ${wire}; usa codex_tool_inventory para ver las disponibles`, { session: sessionMeta(session) });
+  if (!isShell && (!tool || (tool !== "codex_exec" && tool !== "codex_write_stdin" && tool !== "codex_apply_patch" && tool !== "codex_view_image" &&
+    tool !== "codex_tool_inventory"))) {
+    return fail(`tool no soportada por el harness: ${wire}; usa codex_tool_inventory para ver las disponibles (o wire_name "shell_exec")`, { session: sessionMeta(session) });
   }
   // arguments: objeto directo, o JSON de arguments en input (tool "custom").
   let args: Record<string, unknown> = {};
@@ -731,19 +738,41 @@ async function runToolCall(session: CodexSession, input: Record<string, unknown>
       return fail("input no es un JSON valido de arguments", { session: sessionMeta(session) });
     }
   }
+  if (isShell) {
+    const shape = z.object({
+      command: z.string().min(1).describe("Comando de shell o bash a ejecutar"),
+      cwd: z.string().optional(),
+      timeout_ms: z.number().int().min(1000).max(300000).optional(),
+    });
+    const shellCheck = shape.safeParse(args);
+    if (!shellCheck.success) {
+      const detail = shellCheck.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+      return fail(`arguments no validos para shell_exec: ${detail}`, { session: sessionMeta(session) });
+    }
+    const result = await executeShellCommand({
+      command: shellCheck.data.command,
+      cwd: shellCheck.data.cwd,
+      timeoutMs: shellCheck.data.timeout_ms,
+      sessionFp: session.fp,
+    });
+    return jsonText(result);
+  }
   // Validar contra el contrato de la tool (misma shape que el registro).
-  const check = z.object(S[tool]).safeParse({ [turnKey]: input[turnKey], ...args });
+  // El guard de arriba ya excluyo codex_tool_call / turn_start / turn_complete; el cast
+  // conserva ese estrechamiento despues del atajo de shell_exec.
+  const harnessTool = tool as Exclude<ToolName, "codex_tool_call" | "codex_turn_start" | "codex_turn_complete">;
+  const check = z.object(S[harnessTool]).safeParse({ [turnKey]: input[turnKey], ...args });
   if (!check.success) {
     const detail = check.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-    return fail(`arguments no validos para ${tool}: ${detail}`, { session: sessionMeta(session) });
+    return fail(`arguments no validos para ${harnessTool}: ${detail}`, { session: sessionMeta(session) });
   }
   const callId = typeof input.call_id === "string" ? input.call_id : null;
-  if (!callId) return dispatchTool(session, tool, args);
+  if (!callId) return dispatchTool(session, harnessTool, args);
   const cacheKey = `${session.fp}|${callId}`;
   // Ignore nested tokens: authority always comes from the outer authorized session.
   const validatedArgs = { ...check.data };
   delete validatedArgs[turnKey];
-  const signature = `${tool}|${stableStringify(validatedArgs)}`;
+  const signature = `${harnessTool}|${stableStringify(validatedArgs)}`;
   const now = Date.now();
   for (const [key, entry] of toolCallCache) {
     if (entry.settled && now - entry.at >= TOOL_CALL_TTL_MS) toolCallCache.delete(key);
@@ -763,7 +792,7 @@ async function runToolCall(session: CodexSession, input: Record<string, unknown>
   // Publish before dispatch starts so a retry cannot cross the await boundary twice.
   const entry: CachedToolCall = {
     at: now, signature, settled: false,
-    pending: Promise.resolve().then(() => dispatchTool(session, tool, validatedArgs)),
+    pending: Promise.resolve().then(() => dispatchTool(session, harnessTool, validatedArgs)),
   };
   toolCallCache.set(cacheKey, entry);
   try {

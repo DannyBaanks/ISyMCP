@@ -66,6 +66,26 @@ describe("MCP con session tokens (vivo)", () => {
     expect(String(server.host).length).toBeGreaterThan(0);
   }, 30_000);
 
+  // Reproducido en vivo el 2026-11-29: ChatGPT anunciaba shell_exec en tools/list pero el
+  // modelo no la veia, y el unico atajo (codex_tool_call) la rechazaba como no soportada.
+  // Ahora esa via ejecuta en el host con la MISMA identidad y la MISMA puerta.
+  test("codex_tool_call enruta shell_exec al host", async () => {
+    const session = mintSession(workspace, { label: "shell-route", writable: true });
+    writeFileSync(join(home, "permissions.json"), JSON.stringify({
+      host_shell: true,
+      host_shell_until: new Date(Date.now() + 3_600_000).toISOString(),
+      updated_at: new Date().toISOString(),
+    }));
+    const payload = await callTool("codex_tool_call", {
+      turn_token: session.token,
+      wire_name: "shell_exec",
+      arguments: { command: "echo routed-through-tool-call" },
+    });
+    expect(String(payload.error ?? "")).not.toContain("tool no soportada");
+    expect(payload.exit_code).toBe(0);
+    expect(String(payload.stdout)).toContain("routed-through-tool-call");
+  }, 30_000);
+
   test("read-only ejecuta y NO puede escribir", async () => {
     const session = mintSession(workspace, { label: "ro", writable: false });
     // El marcador se comprueba desde DENTRO del sandbox: es la unica afirmacion que
