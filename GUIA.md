@@ -1222,3 +1222,45 @@ read/glob/grep/list; `rw` añade edit y niega external_directory; `full` = todo 
 - Cada arranque queda en la bitácora de permisos (`kind: hive_relay_start`, con argv, cwd y caducidad).
 - `-- <cli>` sigue disponible para un CLI propio; queda registrado como acceso `custom` (sin control de ISyMCP).
 - Cualquier agente emparejado por munder-link puede mandar mensajes: elige el modo pensando en eso.
+
+## Disco: analizar y limpiar sin GUI (`isymcp-disk`, 2026-11-29)
+
+Sustituye a Baobab: el hub arranca `src/mcp/disk.ts` como servidor propio y cualquier TUI lo usa por
+`hub_execute`. Tres tools, con el efecto separado de la lectura:
+
+| tool | efecto | qué hace |
+|---|---|---|
+| `disk_report(path?, depth?, min_size_mb?, top?, largest_files?)` | ninguno | uso del filesystem + directorios más grandes con categoría y riesgo |
+| `disk_plan(path?, depth?, profile?, min_size_mb?, max_items?)` | ninguno | manifiesto ordenado por tamaño, con comando de reconstrucción y `plan_id` persistido |
+| `disk_apply(plan_id, paths?, confirm?)` | borra | dry-run por defecto; `confirm=true` ejecuta; deja recibo JSON |
+
+Flujo normal: `disk_report` para ver → `disk_plan` (perfil `safe` = solo cachés, `standard` = + builds
+regenerables, `aggressive` = + rutas dudosas) → revisar con el usuario → `disk_apply` sin `confirm`
+(dry-run) → `disk_apply` con `confirm=true`.
+
+Guardas que no se pueden saltar:
+
+- `disk_apply` solo acepta rutas de un plan persistido en `~/.codex-web-http/disk/plans/`; un `plan_id`
+  inventado o caducado se rechaza, y el `plan_id` es el hash de las rutas+tamaños+riesgo.
+- Solo borra bajo `$HOME` y `/tmp/opencode` (`ISYMCP_DISK_ROOTS`, separado por `:`, lo cambia); rechaza
+  `/`, `$HOME`, la propia raíz permitida y rutas de menos de tres segmentos.
+- Nunca propone `.git` ni su contenido interno, toolchains (`.cargo`, `.rustup`, `.elan`, `.ghcup`, …),
+  Steam/partidas ni `models/`.
+- Un `dist/`, `build/` o `target/` con archivos versionados por git se degrada a `review` y `disk_apply`
+  lo rechaza: contar archivos tracked evita repetir el caso `michromium/dist` (943 archivos tracked
+  dentro de un directorio que parecía caché).
+- El borrado comprueba el `realpath` dentro de la allowlist (un symlink que apunta afuera se niega) y no
+  sigue symlinks al eliminar.
+- `du` corre con `ionice -c3 nice -n19`; si no termina en `timeout_ms`, el resultado se marca
+  `scan_truncated` con una nota explícita en vez de presentar un total falso.
+
+Los planes y recibos quedan en `~/.codex-web-http/disk/` (`plans/`, `receipts/`) para auditar qué se
+borró, cuándo y con qué plan.
+
+```bash
+# ejemplos equivalentes por CLI del hub
+isymcp-hub connect  # o el MCP isymcp-hub ya conectado en la TUI
+# disk_report  { "path": "/home/danny", "depth": 1, "min_size_mb": 500 }
+# disk_plan    { "path": "/home/danny/.cache", "profile": "safe" }
+# disk_apply   { "plan_id": "<hash>", "confirm": true }
+```
