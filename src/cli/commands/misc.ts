@@ -97,6 +97,7 @@ async function runDirectShell(startCwd?: string): Promise<void> {
     cwd = undefined; // tras la primera linea manda el cwd del executor (`cd` persiste)
     if (res.stdout) process.stdout.write(res.stdout.endsWith("\n") ? res.stdout : `${res.stdout}\n`);
     if (res.stderr) process.stderr.write(res.stderr.endsWith("\n") ? res.stderr : `${res.stderr}\n`);
+    if (res.error) process.stderr.write(`error: ${res.error}\n`);
     lastExit = res.exit_code ?? (res.error ? 1 : 0);
     if (lastExit !== 0) console.log(`[exit ${lastExit}]`);
     if (process.stdin.isTTY) rl.prompt();
@@ -106,10 +107,19 @@ async function runDirectShell(startCwd?: string): Promise<void> {
 }
 
 export const execModule: CliModule = {
-  names: ["exec", "sh"],
-  async run(sub, rest) {
+  names: ["exec", "sh", "shell"],
+  async run(sub, rest, ctx) {
+    // `isymcp shell <sub>` con un subcomando del sandbox sigue siendo el wizard
+    // (contrato previo: `shell exec`, `shell status`, `shell stop`...). En cambio
+    // `isymcp shell` sin sub y `isymcp shell "<cmd>"` son el shell directo, que es
+    // lo que se pide cuando el conector de ChatGPT esta roto.
+    const SANDBOX_SUBS = new Set(["exec", "up", "start", "stop", "off", "down", "status", "wizard", "setup", "help"]);
+    if ((process.argv[2] ?? "") === "shell" && sub && SANDBOX_SUBS.has(sub)) {
+      const { sandboxModule } = await import("./sandbox");
+      return sandboxModule.run(sub, rest, ctx);
+    }
     // `isymcp sh` sin argumentos abre el prompt: es el shell directo.
-    if ((!sub || sub.startsWith("-")) && (process.argv[2] ?? "") === "sh" && !process.argv.slice(3).some((a) => a === "--help" || a === "-h")) {
+    if ((!sub || sub.startsWith("-")) && ["sh", "shell"].includes(process.argv[2] ?? "") && !process.argv.slice(3).some((a) => a === "--help" || a === "-h")) {
       await runDirectShell(flag("--cwd", rest));
       return;
     }
@@ -118,12 +128,12 @@ export const execModule: CliModule = {
 isymcp exec | sh — Shell directo en el host, sin sandbox, sin token, sin tunel
 
 USO:
-  isymcp sh                          prompt interactivo (cwd persistente)
+  isymcp sh | isymcp shell            prompt interactivo (cwd persistente)
   isymcp exec "<comando>" [--cwd <dir>] [--timeout <ms>]
 
 EJEMPLOS:
   isymcp sh
-  isymcp exec "git status"
+  isymcp shell "git status"
   isymcp exec "cd ~/Development && ls"
 
 Corre como tu usuario en la maquina real: no pasa por bwrap, ni por el
@@ -145,7 +155,7 @@ funcionando.
       // `isymcp sh` sin comando = prompt. Se mira el verbo invocado, porque
       // `exec` sin argumentos sigue siendo un error de uso (contrato previo).
       const invoked = process.argv[2] ?? "";
-      if (invoked === "sh") {
+      if (invoked === "sh" || invoked === "shell") {
         await runDirectShell(targetCwd);
         return;
       }
@@ -155,7 +165,10 @@ funcionando.
     const res = await executeShellCommand({ command: fullCmd, cwd: targetCwd, timeoutMs });
     if (res.stdout) process.stdout.write(res.stdout.endsWith("\n") ? res.stdout : `${res.stdout}\n`);
     if (res.stderr) process.stderr.write(res.stderr.endsWith("\n") ? res.stderr : `${res.stderr}\n`);
-    process.exitCode = res.exit_code;
+    // Un DENY de la puerta host_shell llegaba aqui como salida vacia + exit 1:
+    // indistinguible de "el comando no imprimio nada". El motivo se dice.
+    if (res.error) process.stderr.write(`error: ${res.error}\n`);
+    process.exitCode = res.exit_code ?? (res.error ? 1 : 0);
   },
 };
 

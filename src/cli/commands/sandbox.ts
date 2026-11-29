@@ -33,7 +33,7 @@ import { serverUp, startServer, stopServer, tunnel, tunnelState } from "../servi
 const DEFAULT_FOR = "4h";
 const DEFAULT_LABEL = "gpt-sandbox";
 
-export const SANDBOX_HELP = `isymcp sandbox / isymcp shell — setup guiado (o directo) de sandbox + shell_exec + prompt para ChatGPT
+export const SANDBOX_HELP = `isymcp sandbox (o \`isymcp shell exec\`) — setup guiado (o directo) de sandbox + shell_exec + prompt para ChatGPT
 
   isymcp shell exec               abre el wizard interactivo paso a paso (elige carpeta, bwrap rw/ro,
   isymcp sandbox exec             shell total/acotado/apagado, horas, tools y tarea -> escupe el prompt)
@@ -650,7 +650,7 @@ export async function sandboxStatus(rest: string[]): Promise<void> {
 }
 
 export const sandboxModule: CliModule = {
-  names: ["sandbox", "shell"],
+  names: ["sandbox"],
   async run(sub, rest) {
     if (sub === "help" || sub === "--help" || sub === "-h") {
       console.log(SANDBOX_HELP);
