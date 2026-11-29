@@ -63,19 +63,72 @@ export const panelModule: CliModule = {
   },
 };
 
+/**
+ * Prompt directo sobre el host: cada linea va al mismo executor que
+ * `isymcp exec` (cwd persistente, misma puerta host_shell). En el camino no hay
+ * MCP, ni turn_token, ni sandbox, ni tunel: si el conector de ChatGPT esta
+ * desincronizado, esto sigue funcionando.
+ *
+ * Secuencial a proposito: se espera cada comando antes de leer el siguiente,
+ * para que la salida no se mezcle y `cd` aplique al comando posterior.
+ */
+async function runDirectShell(startCwd?: string): Promise<void> {
+  const readline = await import("node:readline");
+  const { executeShellCommand } = await import("../../shell/executor");
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    terminal: Boolean(process.stdin.isTTY),
+  });
+  let lastExit = 0;
+  let cwd = startCwd;
+  console.log(`shell directo (host) — cwd=${cwd ?? process.cwd()}`);
+  console.log("  'exit' o Ctrl-D para salir · 'cd <dir>' cambia de carpeta");
+  rl.setPrompt("isymcp> ");
+  if (process.stdin.isTTY) rl.prompt();
+  for await (const raw of rl) {
+    const line = String(raw).trim();
+    if (!line) {
+      if (process.stdin.isTTY) rl.prompt();
+      continue;
+    }
+    if (line === "exit" || line === "quit") break;
+    const res = await executeShellCommand({ command: line, cwd });
+    cwd = undefined; // tras la primera linea manda el cwd del executor (`cd` persiste)
+    if (res.stdout) process.stdout.write(res.stdout.endsWith("\n") ? res.stdout : `${res.stdout}\n`);
+    if (res.stderr) process.stderr.write(res.stderr.endsWith("\n") ? res.stderr : `${res.stderr}\n`);
+    lastExit = res.exit_code ?? (res.error ? 1 : 0);
+    if (lastExit !== 0) console.log(`[exit ${lastExit}]`);
+    if (process.stdin.isTTY) rl.prompt();
+  }
+  rl.close();
+  process.exitCode = lastExit;
+}
+
 export const execModule: CliModule = {
   names: ["exec", "sh"],
   async run(sub, rest) {
+    // `isymcp sh` sin argumentos abre el prompt: es el shell directo.
+    if ((!sub || sub.startsWith("-")) && (process.argv[2] ?? "") === "sh" && !process.argv.slice(3).some((a) => a === "--help" || a === "-h")) {
+      await runDirectShell(flag("--cwd", rest));
+      return;
+    }
     if (!sub || sub === "--help" || sub === "-h") {
       console.log(`
-isymcp exec — Ejecución directa de comandos en shell local con CWD persistente
+isymcp exec | sh — Shell directo en el host, sin sandbox, sin token, sin tunel
 
 USO:
-  isymcp exec "<comando>" [--cwd <directorio>] [--timeout <ms>]
+  isymcp sh                          prompt interactivo (cwd persistente)
+  isymcp exec "<comando>" [--cwd <dir>] [--timeout <ms>]
 
 EJEMPLOS:
+  isymcp sh
   isymcp exec "git status"
   isymcp exec "cd ~/Development && ls"
+
+Corre como tu usuario en la maquina real: no pasa por bwrap, ni por el
+catalogo MCP, ni por turn_token. Si el conector de ChatGPT falla, esto sigue
+funcionando.
 `);
       process.exit(0);
     }
@@ -89,7 +142,14 @@ EJEMPLOS:
     });
     const fullCmd = filtered.join(" ");
     if (!fullCmd) {
-      console.error('uso: isymcp exec "<comando>"');
+      // `isymcp sh` sin comando = prompt. Se mira el verbo invocado, porque
+      // `exec` sin argumentos sigue siendo un error de uso (contrato previo).
+      const invoked = process.argv[2] ?? "";
+      if (invoked === "sh") {
+        await runDirectShell(targetCwd);
+        return;
+      }
+      console.error('uso: isymcp exec "<comando>"   (o `isymcp sh` para el prompt)');
       process.exit(1);
     }
     const res = await executeShellCommand({ command: fullCmd, cwd: targetCwd, timeoutMs });
