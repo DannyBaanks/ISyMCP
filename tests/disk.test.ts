@@ -1,6 +1,7 @@
 import { expect, test, describe, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { classify, inheritFromRoot, isDeletableTarget, isAllowedPath } from "../src/disk/policy";
 import { buildPlan, planId, type PlanItem } from "../src/disk/plan";
 import { applyPlan } from "../src/disk/apply";
@@ -15,7 +16,7 @@ function asScan(root: string, items: PlanItem[]): ScanResult {
   };
 }
 
-const base = mkdtempSync(join("/tmp/opencode", "disk-test-"));
+const base = mkdtempSync(join(tmpdir(), "disk-test-"));
 const roots = [base];
 const env = { CODEX_WEB_HTTP_HOME: join(base, "state"), ISYMCP_DISK_ROOTS: base };
 
