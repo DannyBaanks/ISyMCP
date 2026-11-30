@@ -26,6 +26,7 @@
 // desconocido conserva el comportamiento stub (compat OpenISy).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { basename, extname, join } from "node:path";
@@ -88,6 +89,25 @@ if (contract !== "native" && contract !== "safe") {
 const brokerSocketPath = option("--broker-socket", "") || defaultBrokerSocketPath();
 const isReadOnly = args.includes("--readonly") || process.env.ISYMCP_READONLY === "true";
 
+/**
+ * Identidad efectiva del backend que responde.
+ *
+ * Un `-32602 Tool not found` o un recibo stub solo son diagnosticables si la
+ * respuesta dice QUIÉN contestó. Con varios backends/túneles/máquinas en la
+ * misma conversación, el payload debe nombrar host, PID y home; si no, se
+ * atribuye a ciegas (diagnóstico 2026-11-29: el stub no decía de dónde salía).
+ */
+function serverIdentity() {
+  return {
+    pid: process.pid,
+    host: hostname(),
+    home: bridgeHome(),
+    contract,
+    readonly: isReadOnly,
+    broker_socket: brokerSocketPath,
+  };
+}
+
 const turnKey = contract === "safe" ? "request_id" : "turn_token";
 
 /** Shapes registradas y anunciadas salen del catalogo: una sola fuente. */
@@ -99,7 +119,42 @@ const server = new McpServer({
   icons: [serverIcon()],
 }, {
   instructions: buildInstructions(contract),
+  // ChatGPT guarda un SNAPSHOT del catalogo al conectar (Write 10 / Read 13 congelado mientras el
+  // servidor anuncia 45). El protocolo MCP contempla avisar del cambio: se anuncia la capability
+  // y se emite notifications/tools/list_changed al terminar de registrar. OpenAI no documenta que
+  // lo atienda (su ruta oficial es el boton Refresh del plugin), pero es inocuo para el cliente
+  // que no lo soporta y es el unico mecanismo automatico que existe.
+  capabilities: { tools: { listChanged: true } },
 });
+
+/**
+ * Nombres que este proceso anuncia en `tools/list`.
+ *
+ * `codex_tool_inventory` debe poder decir la verdad completa: `tools` son las
+ * nativas `codex_*` (contrato), pero el servidor registra además `shell_exec`,
+ * medios, GitHub, etc. Si el cliente responde `-32602 Tool <x> not found` a una
+ * tool que aquí sí existe, su catálogo está desincronizado y el modelo necesita
+ * saberlo sin adivinar. Se instrumenta `registerTool` en vez de leer internals
+ * privados del SDK, que cambian entre versiones.
+ */
+const registeredTools = new Set<string>();
+{
+  const original = server.registerTool.bind(server) as (...args: any[]) => unknown;
+  // ChatGPT descarta SILENCIOSAMENTE toda tool cuyo tools/list lleva `annotations` (medido
+  // 2026-11-28: 23 presentes sin annotations, 22 ausentes con annotations; OpenAI pidio el
+  // catalogo 2 veces y recibio 45). Las hints (readOnlyHint, destructiveHint...) son
+  // informativas y ningun cliente de esta maquina las usa para decidir nada: se quitan del
+  // anuncio para que el catalogo entre completo. ISYMCP_TOOL_ANNOTATIONS=1 las conserva.
+  const keepAnnotations = process.env.ISYMCP_TOOL_ANNOTATIONS === "1";
+  (server as unknown as { registerTool: (...args: any[]) => unknown }).registerTool = (name: string, ...rest: any[]) => {
+    registeredTools.add(name);
+    if (!keepAnnotations && rest[0] && typeof rest[0] === "object" && "annotations" in (rest[0] as object)) {
+      const { annotations: _dropped, ...config } = rest[0] as Record<string, unknown>;
+      return original(name, config, ...rest.slice(1));
+    }
+    return original(name, ...rest);
+  };
+}
 
 function jsonText(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
@@ -107,7 +162,7 @@ function jsonText(payload: unknown) {
 
 function fail(reason: string, extra: Record<string, unknown> = {}) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify({ error: reason, ...extra }) }],
+    content: [{ type: "text" as const, text: JSON.stringify({ error: reason, server: serverIdentity(), ...extra }) }],
     isError: true as const,
   };
 }
@@ -575,11 +630,29 @@ async function runWriteStdin(session: CodexSession, input: Record<string, unknow
   });
 }
 
+/**
+ * Nota de catálogo para el modelo. `tools` (8 nativas) no es el catálogo del
+ * conector: el proceso registra más tools y el cliente pudo cachear menos. Un
+ * `-32602 Tool <x> not found` con la tool presente aquí es desincronización del
+ * cliente, no del servidor.
+ */
+const CATALOG_NOTE =
+  "tools = nativas codex_* del contrato. server_tools = TODO lo que este proceso anuncia en tools/list. " +
+  "Si el cliente responde -32602 (Tool ... not found) a una tool listada en server_tools, su catálogo está " +
+  "desincronizado: refresca/reconecta el conector y, mientras tanto, usa codex_exec o codex_tool_call.";
+
+function serverToolNames(): string[] {
+  return [...registeredTools].sort();
+}
+
 /** Inventario real de la sesion: solo tools ejecutables, con capacidades. */
 function sessionInventory(session: CodexSession) {
   return jsonText({
     session: sessionMeta(session),
     tools: [...CODEX_TOOLS],
+    server_tools: serverToolNames(),
+    tool_catalog_note: CATALOG_NOTE,
+    server: serverIdentity(),
     capabilities: capabilities(contract),
     source: "codex-web-http sessions",
     sandbox: sandboxLabel(session),
@@ -638,10 +711,17 @@ async function dispatchTool(session: CodexSession, tool: "codex_exec" | "codex_w
 
 async function runToolCall(session: CodexSession, input: Record<string, unknown>) {
   const wire = String(input.wire_name ?? "");
+  // shell_exec por esta via: ChatGPT expone el contrato codex_* y NO siempre anuncia
+  // shell_exec en su catalogo, asi que el modelo se quedaba sin acceso al host y el
+  // unico camino era codex_exec (sandbox). Reproducido 2026-11-29: la tool directa
+  // existia en tools/list (has_shell_exec:true) pero el modelo no la veia, y
+  // codex_tool_call("shell_exec") devolvia "tool no soportada por el harness".
+  // Se ejecuta con la MISMA identidad de sesion y la MISMA puerta que la tool directa.
+  const isShell = wire === "shell_exec" || wire === "shell";
   const tool = WIRE_ALIASES[wire] as ToolName | undefined;
-  if (!tool || (tool !== "codex_exec" && tool !== "codex_write_stdin" && tool !== "codex_apply_patch" && tool !== "codex_view_image" &&
-    tool !== "codex_tool_inventory")) {
-    return fail(`tool no soportada por el harness: ${wire}; usa codex_tool_inventory para ver las disponibles`, { session: sessionMeta(session) });
+  if (!isShell && (!tool || (tool !== "codex_exec" && tool !== "codex_write_stdin" && tool !== "codex_apply_patch" && tool !== "codex_view_image" &&
+    tool !== "codex_tool_inventory"))) {
+    return fail(`tool no soportada por el harness: ${wire}; usa codex_tool_inventory para ver las disponibles (o wire_name "shell_exec")`, { session: sessionMeta(session) });
   }
   // arguments: objeto directo, o JSON de arguments en input (tool "custom").
   let args: Record<string, unknown> = {};
@@ -658,19 +738,41 @@ async function runToolCall(session: CodexSession, input: Record<string, unknown>
       return fail("input no es un JSON valido de arguments", { session: sessionMeta(session) });
     }
   }
+  if (isShell) {
+    const shape = z.object({
+      command: z.string().min(1).describe("Comando de shell o bash a ejecutar"),
+      cwd: z.string().optional(),
+      timeout_ms: z.number().int().min(1000).max(300000).optional(),
+    });
+    const shellCheck = shape.safeParse(args);
+    if (!shellCheck.success) {
+      const detail = shellCheck.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+      return fail(`arguments no validos para shell_exec: ${detail}`, { session: sessionMeta(session) });
+    }
+    const result = await executeShellCommand({
+      command: shellCheck.data.command,
+      cwd: shellCheck.data.cwd,
+      timeoutMs: shellCheck.data.timeout_ms,
+      sessionFp: session.fp,
+    });
+    return jsonText(result);
+  }
   // Validar contra el contrato de la tool (misma shape que el registro).
-  const check = z.object(S[tool]).safeParse({ [turnKey]: input[turnKey], ...args });
+  // El guard de arriba ya excluyo codex_tool_call / turn_start / turn_complete; el cast
+  // conserva ese estrechamiento despues del atajo de shell_exec.
+  const harnessTool = tool as Exclude<ToolName, "codex_tool_call" | "codex_turn_start" | "codex_turn_complete">;
+  const check = z.object(S[harnessTool]).safeParse({ [turnKey]: input[turnKey], ...args });
   if (!check.success) {
     const detail = check.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-    return fail(`arguments no validos para ${tool}: ${detail}`, { session: sessionMeta(session) });
+    return fail(`arguments no validos para ${harnessTool}: ${detail}`, { session: sessionMeta(session) });
   }
   const callId = typeof input.call_id === "string" ? input.call_id : null;
-  if (!callId) return dispatchTool(session, tool, args);
+  if (!callId) return dispatchTool(session, harnessTool, args);
   const cacheKey = `${session.fp}|${callId}`;
   // Ignore nested tokens: authority always comes from the outer authorized session.
   const validatedArgs = { ...check.data };
   delete validatedArgs[turnKey];
-  const signature = `${tool}|${stableStringify(validatedArgs)}`;
+  const signature = `${harnessTool}|${stableStringify(validatedArgs)}`;
   const now = Date.now();
   for (const [key, entry] of toolCallCache) {
     if (entry.settled && now - entry.at >= TOOL_CALL_TTL_MS) toolCallCache.delete(key);
@@ -690,7 +792,7 @@ async function runToolCall(session: CodexSession, input: Record<string, unknown>
   // Publish before dispatch starts so a retry cannot cross the await boundary twice.
   const entry: CachedToolCall = {
     at: now, signature, settled: false,
-    pending: Promise.resolve().then(() => dispatchTool(session, tool, validatedArgs)),
+    pending: Promise.resolve().then(() => dispatchTool(session, harnessTool, validatedArgs)),
   };
   toolCallCache.set(cacheKey, entry);
   try {
@@ -757,15 +859,21 @@ server.registerTool(
     if (session?.nativeOwner) return routeNativeTool(session, "codex_exec", input, contract as "native" | "safe");
     if (session) return runExec(session, input.command, input.cwd, input.background, input.capture_ms);
     if (isQueueLeaseToken(token)) return runQueueLeaseTool("codex_exec", token, input);
-    const command = input.command as string[];
-    return jsonText({
+    // TOKEN NO ATENDIBLE POR ESTE BACKEND: mismo diagnóstico tipado que codex_turn_start.
+    // El stub V1 ("broker not connected") mentía sobre la causa: un token de turno caducado a
+    // los 15 min se veía idéntico a un backend equivocado, y esa ambigüedad mandó el diagnóstico
+    // hacia permisos/workspace/conector durante semanas (2026-11-28, @fail#e60c).
+    const diagnosis = sessionDiagnosis(token);
+    recordError("codex_exec", String(diagnosis.error_code ?? "turn_token_unknown"), {
+      session: null,
+      code: bridgeErrorCodeFor(String(diagnosis.error_code ?? "")),
+    });
+    return fail(describeMissingSession(token), {
       turn_token: token,
-      requested: command,
-      receipt: "V1: broker no implementado; comando recibido y registrado",
+      requested: input.command,
       executed: false,
-      stdout: "",
-      stderr: "broker not connected (V1 stub)",
-      exit_code: null,
+      diagnosis,
+      server: serverIdentity(),
     });
   }),
 );
@@ -789,7 +897,7 @@ server.registerTool(
       return jsonText({ completed: true, session: sessionMeta(session), live_execs_killed: killed });
     }
     if (isQueueLeaseToken(token)) return runQueueLeaseTool("codex_turn_complete", token, input);
-    return jsonText({ completed: true, turn_token: token });
+    return jsonText({ completed: true, turn_token: token, server: serverIdentity() });
   }),
 );
 
@@ -810,6 +918,9 @@ server.registerTool(
     // tools que no corren; se dice como conseguir una sesion real.
     return jsonText({
       tools: [],
+      server_tools: serverToolNames(),
+      tool_catalog_note: CATALOG_NOTE,
+      server: serverIdentity(),
       source: "codex-web-http V1 stub",
       reason: `${turnKey} no corresponde a una sesion registrada: en modo stub nada es ejecutable (isymcp session mint --cwd <dir> --write)`,
     });
@@ -1040,6 +1151,42 @@ server.resource(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
+// Traza de `tools/list`: antes solo se trazaba tools/call, asi que cuando ChatGPT dice que
+// "refresco el catalogo" no habia forma de saber si el pedido llego a ESTE backend (un Refresh que
+// no llega es un snapshot viejo en la nube; uno que llega y devuelve 45 es filtro de alla). Se
+// envuelve el transport (API publica) y no internals del SDK: se recuerda el id de cada
+// tools/list que entra y se traza la respuesta cuando sale.
+{
+  const t = transport as unknown as {
+    onmessage?: (m: unknown, extra?: unknown) => void;
+    send: (m: unknown) => Promise<void>;
+  };
+  const listIds = new Set<number | string>();
+  const origOn = t.onmessage?.bind(t);
+  if (origOn) {
+    t.onmessage = (m, extra) => {
+      const msg = m as { id?: number | string; method?: string };
+      if (msg?.method === "tools/list" && msg.id !== undefined) listIds.add(msg.id);
+      return origOn(m, extra);
+    };
+  }
+  const origSend = t.send.bind(t);
+  t.send = async (m) => {
+    const msg = m as { id?: number | string; result?: { tools?: { name: string }[] } };
+    if (msg?.id !== undefined && listIds.delete(msg.id)) {
+      const names = Array.isArray(msg.result?.tools) ? msg.result!.tools!.map((x) => x.name) : [];
+      trace("tools.list", { pid: process.pid, count: names.length, has_shell_exec: names.includes("shell_exec") });
+    }
+    return origSend(m);
+  };
+}
+// Todas las tools ya estan registradas: aviso estandar de que el catalogo puede diferir del snapshot.
+try {
+  await server.sendToolListChanged();
+  trace("tools.list_changed", { pid: process.pid, tools: registeredTools.size });
+} catch (err) {
+  console.error(`[codex-web-http MCP] list_changed no emitido: ${String(err)}`);
+}
 console.error(`[codex-web-http MCP] contract=${contract} broker=${brokerSocketPath} sandbox=${sandboxAvailable() ? sandboxLabel({
   writable: false }) : "unavailable"}`);
 trace("startup", { pid: process.pid, contract, sandbox: sandboxAvailable() ? sandboxLabel({ writable: false }) : "unavailable" });

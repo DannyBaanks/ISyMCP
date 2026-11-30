@@ -300,7 +300,16 @@ export function listUserSessions(): CodexSession[] {
   return readRegistry().sessions.filter((s) => s.kind !== "turn");
 }
 
-export const TURN_TOKEN_TTL_MINUTES = 15;
+/**
+ * Vida de un token de turno. 15 min fue el valor historico, pero un turno real de
+ * chat (pegar un informe largo, leer varias tools, releer) lo supera: el token moria
+ * a mitad de conversacion y el modelo recibia un error que parecia del conector
+ * (2026-11-28, @fail#e60c). Ajustable sin tocar codigo: ISYMCP_TURN_TTL_MINUTES.
+ */
+export const TURN_TOKEN_TTL_MINUTES = (() => {
+  const raw = Number(process.env.ISYMCP_TURN_TTL_MINUTES);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 24 * 60) : 15;
+})();
 
 /**
  * Acuña un token efimero para UN turno, derivado de una sesion del usuario.
@@ -393,11 +402,46 @@ export function findSessionByToken(token: string): CodexSession | null {
         // Un token de turno no sobrevive a su sesion padre.
         const parent = sessions.find((p) => p.fp === session.parent && p.kind !== "turn");
         if (!parent || isExpired(parent)) return null;
+        // Uso activo = vida renovada (ver renewTurnTokenOnUse).
+        return renewTurnTokenOnUse(session, parent);
       }
       return session;
     }
   }
   return null;
+}
+
+/**
+ * Renovacion deslizante de un token de turno que se esta usando.
+ *
+ * Sin esto, un turno de chat mas largo que TURN_TOKEN_TTL_MINUTES moria a mitad de
+ * conversacion: findSessionByToken devolvia null y el MCP respondia "token desconocido",
+ * que es indistinguible de un backend equivocado (2026-11-28, @fail#e60c).
+ *
+ * Renueva solo cuando queda menos de la mitad del TTL (como mucho una escritura cada
+ * TTL/2 por token) y nunca mas alla del vencimiento de la sesion padre, que sigue siendo
+ * el techo duro. Un fallo al renovar no rompe la llamada: se devuelve la sesion tal cual.
+ */
+function renewTurnTokenOnUse(session: CodexSession, parent: CodexSession): CodexSession {
+  const ttlMs = TURN_TOKEN_TTL_MINUTES * 60_000;
+  const current = session.expiresAt ? Date.parse(session.expiresAt) : NaN;
+  if (Number.isFinite(current) && current - Date.now() > ttlMs / 2) return session;
+  const parentEnd = parent.expiresAt ? Date.parse(parent.expiresAt) : NaN;
+  const wanted = Date.now() + ttlMs;
+  const next = Number.isFinite(parentEnd) ? Math.min(wanted, parentEnd) : wanted;
+  if (Number.isFinite(current) && next <= current) return session;
+  try {
+    return withRegistryLock(() => {
+      const reg = readRegistry();
+      const live = reg.sessions.find((s) => s.fp === session.fp && s.token === session.token);
+      if (!live) return session;
+      live.expiresAt = new Date(next).toISOString();
+      writeRegistry(reg);
+      return { ...live };
+    });
+  } catch {
+    return session;
+  }
 }
 
 import { resolveWithin, resolveWithinReal } from "./path";

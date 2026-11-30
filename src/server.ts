@@ -15,9 +15,9 @@ import { runIdempotent } from "./turn-idempotency";
 import { parseWsTurn, wsFrames } from "./ws-responses";
 import { guardLocalRequest } from "./local-guard";
 import { forwardHeaders, NativeWsProxy, upstreamWsUrl } from "./ws-native-proxy";
-import { ChatTurnError, chatStatus, runChatTurn } from "./chat-turn";
+import { ChatTurnError, chatStatus, resolveChatByConversationUrl, runChatTurn } from "./chat-turn";
 import { rejectUnavailableBrowser } from "./visible/native-browser";
-import { publicChat } from "./chats";
+import { createChat, publicChat } from "./chats";
 import { finishSettingsWindow, openSettingsWindow, settingsStatus, verifySettings } from "./chatgpt-settings";
 import { formatPrometheusMetrics, getMetrics } from "./metrics";
 
@@ -130,14 +130,26 @@ export function createHandler(
     }
     if (url.pathname === "/isymcp/chat/turn") {
       if (req.method !== "POST") return errorJson(405, "method_not_allowed", "POST esperado");
-      const body = (await req.json().catch(() => null)) as { chat_id?: unknown; message?: unknown; browser?: unknown } | null;
-      if (!body || typeof body.chat_id !== "string" || typeof body.message !== "string") {
-        return errorJson(400, "chat_bad_request", "se espera {chat_id, message}");
+      const body = (await req.json().catch(() => null)) as { chat_id?: unknown; conversation_url?: unknown; message?: unknown; browser?: unknown } | null;
+      if (!body || typeof body.message !== "string") {
+        return errorJson(400, "chat_bad_request", "se espera {message} y chat_id o conversation_url");
       }
       const denied = rejectUnavailableBrowser(body.browser);
       if (denied) return denied;
       try {
-        const outcome = await runChatTurn(body.chat_id, body.message, config);
+        let chatId: string;
+        if (typeof body.conversation_url === "string") {
+          // Dirección directa a .com: la URL manda, el chat local es solo el enlace interno.
+          chatId = resolveChatByConversationUrl(body.conversation_url, body.message).id;
+        } else if (typeof body.chat_id === "string") {
+          chatId = body.chat_id;
+        } else if (!("conversation_url" in body) && !("chat_id" in body)) {
+          // Sin dirección: conversación nueva en .com; el turno captura su /c/.
+          chatId = createChat().id;
+        } else {
+          return errorJson(400, "chat_bad_request", "chat_id o conversation_url debe ser texto");
+        }
+        const outcome = await runChatTurn(chatId, body.message, config);
         return Response.json({ ok: outcome.ok, reply: outcome.reply, chat: publicChat(outcome.chat, false) });
       } catch (error) {
         if (error instanceof ChatTurnError) return errorJson(error.status, error.type, error.message);

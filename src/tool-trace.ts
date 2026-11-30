@@ -21,7 +21,11 @@ export function tracePath(): string {
 export function appendTrace(event: string, detail: Record<string, unknown>, path = tracePath()): void {
   try {
     mkdirSync(bridgeHome(), { recursive: true });
-    appendFileSync(path, `${new Date().toISOString()} ${event} ${JSON.stringify(sanitizeToolTraceValue(detail))}\n`, { mode: 0o600 });
+    // `pid` SIEMPRE en la traza: varios backends MCP del mismo bridge escriben este mismo archivo,
+    // y sin el PID es imposible saber cuál atendió una llamada concreta (diagnóstico 2026-11-29:
+    // 6 backends vivos, mismo JSONL, sin atribución posible).
+    const withPid = { pid: process.pid, ...sanitizeToolTraceValue(detail) as Record<string, unknown> };
+    appendFileSync(path, `${new Date().toISOString()} ${event} ${JSON.stringify(withPid)}\n`, { mode: 0o600 });
   } catch {
     /* la traza nunca debe romper el server */
   }

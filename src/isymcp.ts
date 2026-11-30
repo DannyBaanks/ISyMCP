@@ -39,7 +39,7 @@ import { ask, confirm, flag } from "./cli/args";
 import { findCliModule } from "./cli/module";
 import { PANEL_PORT, PANEL_URL, openPanel, panelUp, serverUp, sh, startPanelDetached, startServer, stopPanel, stopServer, tunnel } from "./cli/services";
 import { help } from "./cli/help";
-import { CLI_CHAT, askChatGPT } from "./cli/commands/chat";
+import { askChatGPT, poolCurrentUrl } from "./cli/commands/chat";
 import { settingsSync, settingsVerify } from "./cli/commands/settings";
 import { canaryCommand, canaryScheduleInteractive } from "./cli/commands/canary";
 import { codexCommand, codexSession, command, conversationCommand, guardarSesion, installIntoCodex, modelsRestore } from "./cli/commands/codex";
@@ -75,9 +75,9 @@ const ROOT = join(import.meta.dir, "..");
 
 
 // ── Chat desde la terminal ─────────────────────────────────────────────────
-// Usa el MISMO camino que el panel (POST /isymcp/chat/turn): un chat local =
-// una conversacion real de chatgpt.com. El chat de la terminal se recuerda en
-// run/cli-chat para que preguntas seguidas tengan contexto; --new empieza otro.
+// Usa el MISMO camino que el panel (POST /isymcp/chat/turn), directo a .com:
+// el ask se dirige por la URL de la conversacion (https://chatgpt.com/c/<id>),
+// sin chat local de por medio. El pool fijo de 3 URLs vive en run/cli-chat-pool.json.
 
 
 
@@ -137,7 +137,7 @@ const ACTIONS: Record<string, () => Promise<void> | void> = {
   "ask": async () => {
     const text = await ask("pregunta (vacio = cancelar): ");
     if (!text) return;
-    const fresh = existsSync(CLI_CHAT) ? !(await confirm("¿Seguir en el mismo chat de la terminal?")) : true;
+    const fresh = poolCurrentUrl() ? !(await confirm("¿Seguir en la misma conversación de .com?")) : true;
     await askChatGPT(text, fresh);
   },
   "command": async () => {

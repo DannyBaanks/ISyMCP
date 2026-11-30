@@ -40,6 +40,9 @@ describe("isymcp sandbox CLI", () => {
     expect(prompt).toContain("rtk gain");
     expect(prompt).toContain("ziggrep");
     expect(prompt).toContain("bwrap-workspace-write");
+    // Fallback honesto: el catálogo del conector puede estar desincronizado.
+    expect(prompt).toContain("-32602");
+    expect(prompt).toContain("codex_tool_inventory.server_tools");
   });
 
   it("SB-02: sandbox exec --no-up --json crea sesión rw + enciende shell_exec y sandbox stop lo limpia todo", () => {
@@ -184,6 +187,59 @@ describe("isymcp sandbox CLI", () => {
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }
+  });
+
+  it("SB-07: el prompt lleva la duración del token junto al turn_token", () => {
+    const prompt = buildSandboxAgentPrompt({
+      cwd: "/tmp/ws",
+      token: "tok_demo_123456",
+      writable: true,
+      shellEnabled: true,
+      tools: { isymem: true, rtk: true, ziggrep: true },
+      ttlMs: 4 * 3600_000,
+      expiresAt: "2026-11-29T20:14:00.000Z",
+    });
+    expect(prompt).toContain("turn_token: tok_demo_123456 (válido 4h — caduca ");
+    expect(prompt).toContain("caduca");
+    // Sin TTL no hay sufijo: el token queda pelón como antes.
+    const bare = buildSandboxAgentPrompt({
+      cwd: "/tmp/ws",
+      token: "tok_demo_123456",
+      writable: true,
+      shellEnabled: true,
+      tools: { isymem: true, rtk: true, ziggrep: true },
+    });
+    expect(bare).toContain("turn_token: tok_demo_123456\n");
+  });
+
+  it("SB-08: shell_exec anuncia solo las tools otorgadas por el wizard", () => {
+    const prompt = buildSandboxAgentPrompt({
+      cwd: "/tmp/ws",
+      token: "tok_demo_123456",
+      writable: true,
+      shellEnabled: true,
+      shellMode: "full",
+      tools: { isymem: false, rtk: true, ziggrep: false },
+    });
+    expect(prompt).toContain("shell_exec");
+    expect(prompt).toContain("host completo");
+    expect(prompt).toContain("rtk");
+    expect(prompt).not.toContain("isymem");
+    expect(prompt).not.toContain("ziggrep");
+  });
+
+  it("SB-09: isymem y ziggrep se marcan como solo-shell_exec (en el sandbox no existen)", () => {
+    const prompt = buildSandboxAgentPrompt({
+      cwd: "/tmp/ws",
+      token: "tok_demo_123456",
+      writable: true,
+      shellEnabled: true,
+      shellMode: "full",
+      tools: { isymem: true, rtk: true, ziggrep: true },
+    });
+    expect(prompt).toContain("solo en `shell_exec`");
+    expect(prompt).toContain("isymem projects");
+    expect(prompt).toContain("ziggrep -n PATRON");
   });
 });
 

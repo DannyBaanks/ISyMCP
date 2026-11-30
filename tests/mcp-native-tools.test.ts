@@ -122,12 +122,30 @@ describe("TEST B — codex_tool_inventory y codex_tool_call", () => {
     expect(execCap!.status).toBe("executable");
     expect(execCap!.arguments).toBeTruthy();
     expect(execCap!.requires).toMatchObject({ turn_token: true });
+    // El catálogo completo del proceso, no solo las 8 nativas: sin esto el
+    // inventario contradecía al compose (que manda usar shell_exec) y el modelo
+    // no tenía forma de saber si la tool existía o el cliente la había perdido.
+    expect(Array.isArray(inv.server_tools)).toBe(true);
+    expect(inv.server_tools).toContain("shell_exec");
+    expect(inv.server_tools).toContain("codex_exec");
+    expect(String(inv.tool_catalog_note)).toContain("-32602");
+    // Atribución: la respuesta dice qué backend contestó (host/PID/home).
+    const server = inv.server as Record<string, unknown>;
+    expect(typeof server.pid).toBe("number");
+    expect(String(server.host).length).toBeGreaterThan(0);
+    expect(server.home).toBe(home);
   }, 30_000);
 
   test("inventory stub (token sin sesion): nada ejecutable y lo dice", async () => {
     const inv = await client.call("codex_tool_inventory", { turn_token: "token-desconocido-de-mas-de-veinte-chars" });
     expect(inv.tools).toEqual([]);
     expect(String(inv.reason)).toContain("stub");
+    // Aun sin sesión, el modelo debe poder ver qué tools anuncia el servidor.
+    expect(inv.server_tools).toContain("shell_exec");
+    // Y saber qué backend le contestó: un stub de otra máquina no puede pasar por este.
+    const server = inv.server as Record<string, unknown>;
+    expect(server.home).toBe(home);
+    expect(typeof server.pid).toBe("number");
   }, 30_000);
 
   test("tool_call ejecuta una tool nativa real por wire_name", async () => {

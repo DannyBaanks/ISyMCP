@@ -43,13 +43,47 @@ function callTool(
 // ninguna comprobacion: solo deja de medir la velocidad del host. Mismo criterio que
 // tests/media-export.test.ts y que el presupuesto propio de "timeout de exec" abajo.
 describe("MCP con session tokens (vivo)", () => {
-  test("token desconocido conserva el stub de compat", async () => {
+  // El stub V1 ("broker not connected") se retiro el 2026-11-28: decia "token desconocido"
+  // tanto para un token que nunca existio como para uno caducado a los 15 min, y esa
+  // ambiguedad hizo buscar la causa en permisos, workspace y conector durante semanas.
+  // Ahora codex_exec devuelve el mismo diagnostico tipado que codex_turn_start.
+  test("token desconocido devuelve diagnóstico tipado, no un stub", async () => {
     const payload = await callTool("codex_exec", {
       turn_token: "token-desconocido-de-mas-de-veinte-chars",
       command: ["true"],
     });
     expect(payload.executed).toBe(false);
-    expect(String(payload.stderr)).toContain("V1 stub");
+    expect(String(payload.error)).toContain("SESSION_NOT_FOUND");
+    expect(payload.stderr).toBeUndefined();
+    const diagnosis = payload.diagnosis as Record<string, unknown>;
+    expect(diagnosis.session_state).toBe("absent");
+    expect(diagnosis.error_code).toBe("SESSION_NOT_FOUND");
+    // El recibo debe decir QUÉ backend lo emitió: sin esto, un stub de otra
+    // máquina/túnel es indistinguible del nuestro (diagnóstico 2026-11-29).
+    const server = payload.server as Record<string, unknown>;
+    expect(server.home).toBe(home);
+    expect(typeof server.pid).toBe("number");
+    expect(String(server.host).length).toBeGreaterThan(0);
+  }, 30_000);
+
+  // Reproducido en vivo el 2026-11-29: ChatGPT anunciaba shell_exec en tools/list pero el
+  // modelo no la veia, y el unico atajo (codex_tool_call) la rechazaba como no soportada.
+  // Ahora esa via ejecuta en el host con la MISMA identidad y la MISMA puerta.
+  test("codex_tool_call enruta shell_exec al host", async () => {
+    const session = mintSession(workspace, { label: "shell-route", writable: true });
+    writeFileSync(join(home, "permissions.json"), JSON.stringify({
+      host_shell: true,
+      host_shell_until: new Date(Date.now() + 3_600_000).toISOString(),
+      updated_at: new Date().toISOString(),
+    }));
+    const payload = await callTool("codex_tool_call", {
+      turn_token: session.token,
+      wire_name: "shell_exec",
+      arguments: { command: "echo routed-through-tool-call" },
+    });
+    expect(String(payload.error ?? "")).not.toContain("tool no soportada");
+    expect(payload.exit_code).toBe(0);
+    expect(String(payload.stdout)).toContain("routed-through-tool-call");
   }, 30_000);
 
   test("read-only ejecuta y NO puede escribir", async () => {

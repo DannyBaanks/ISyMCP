@@ -33,7 +33,7 @@ import { serverUp, startServer, stopServer, tunnel, tunnelState } from "../servi
 const DEFAULT_FOR = "4h";
 const DEFAULT_LABEL = "gpt-sandbox";
 
-export const SANDBOX_HELP = `isymcp sandbox / isymcp shell — setup guiado (o directo) de sandbox + shell_exec + prompt para ChatGPT
+export const SANDBOX_HELP = `isymcp sandbox (o \`isymcp shell exec\`) — setup guiado (o directo) de sandbox + shell_exec + prompt para ChatGPT
 
   isymcp shell exec               abre el wizard interactivo paso a paso (elige carpeta, bwrap rw/ro,
   isymcp sandbox exec             shell total/acotado/apagado, horas, tools y tarea -> escupe el prompt)
@@ -101,79 +101,96 @@ export interface SandboxPromptOptions {
   shellUses?: number;
   tools: DetectedAgentTools;
   task?: string;
+  /** Duración de la sesión/token en ms (se muestra junto al token). */
+  ttlMs?: number;
+  /** Caducidad ISO de la sesión (se muestra junto al token). */
+  expiresAt?: string | null;
 }
 
 export function buildSandboxAgentPrompt(opts: SandboxPromptOptions): string {
   const mode: ShellAccessMode = opts.shellMode ?? (opts.shellEnabled ? "full" : "none");
   const hasShell = mode !== "none";
-  const sections: string[] = [];
-  let n = 1;
+  const bwrap = opts.writable ? "bwrap-workspace-write" : "bwrap-read-only";
 
-  if (opts.tools.isymem && hasShell) {
-    sections.push([
-      `${n++}. Memoria compartida (\`isymem\` — en \`shell_exec\`, con cwd=${opts.cwd}):`,
-      "   - L1: `isymem projects` y `isymem <proyecto>` para ver tarjetas de proyectos.",
-      "   - L2: `isymem <proyecto> --open --rules` para ver todos/fails/reglas abiertos (1 línea por hecho).",
-      "   - L3: `isymem show <slug>` solo cuando necesites el detalle completo, o `isymem recall \"<tema>\"`.",
-      "   - Para anotar hallazgos: `isymem add <proyecto> --todo|--fail|--state|--idea \"<una línea>\"`.",
-    ].join("\n"));
-  }
-
+  // Las herramientas se presentan como lo que son: tools que ya estan aqui y
+  // ahorran trabajo. La version anterior era un tutorial L1/L2/L3 que el modelo
+  // leia como burocracia; ahora cada tool ocupa una linea con lo que te da.
+  const bullets: string[] = [];
   if (opts.tools.rtk) {
-    const where = hasShell ? "funciona tanto en `shell_exec` como en `codex_exec`" : "disponible dentro de `codex_exec`";
-    sections.push([
-      `${n++}. Salida compacta (\`rtk\` — ${where}):`,
-      "   - Prefija comandos ruidosos con `rtk` (ej. `rtk git status`, `rtk git diff`, `rtk ls`, `rtk find`, `rtk read <archivo>`).",
-      "   - Puedes ver el ahorro acumulado real de la máquina con `rtk gain`.",
-    ].join("\n"));
-  }
-
-  if (opts.tools.ziggrep && hasShell) {
-    sections.push(
-      `${n++}. Búsqueda de código (\`ziggrep\` — en \`shell_exec\`, siempre pasando ruta, p. ej. \`ziggrep -n PATRON .\`).`,
+    bullets.push(
+      "`rtk` — salida compacta (también dentro de `codex_exec`): prefija lo ruidoso (`rtk git status`, `rtk git diff`, `rtk ls`, `rtk find`, `rtk read <archivo>`) y `rtk gain` te dice cuánto has ahorrado.",
     );
   }
-
-  const execLines = [
-    `${n++}. Ejecución:`,
-    `   - Usa \`codex_exec\` (sandbox ${opts.writable ? "bwrap-workspace-write" : "bwrap-read-only"}) cuando quieras probar cosas aisladas dentro de ${opts.cwd}.`,
+  if (opts.tools.ziggrep && hasShell) {
+    bullets.push("`ziggrep` — buscar código sin ruido (solo en `shell_exec`): `ziggrep -n PATRON .` (la ruta no es opcional: sin ella lee stdin).");
+  }
+  if (opts.tools.isymem && hasShell) {
+    bullets.push(
+      "`isymem` — memoria de proyectos (solo en `shell_exec`): `isymem projects` para el índice, `<proyecto>` para su tarjeta, `--open` para lo abierto, `recall <tema>` para buscar y `add <proyecto> --todo|--fail|--state <línea>` para anotar.",
+    );
+  }
+  bullets.push(`\`codex_exec\` — correr aislado en sandbox ${bwrap}, dentro de ${opts.cwd}.`);
+  if (opts.writable) {
+    bullets.push("`codex_apply_patch` — editar o crear archivos del workspace (patch nativo o diff unificado).");
+  }
+  // shell_exec anuncia SOLO las tools otorgadas por el wizard (paso 5/6);
+  // antes decía siempre "isymem, rtk, ziggrep" aunque no estuvieran otorgadas.
+  const grantedShellTools = [
+    ...(opts.tools.rtk ? ["rtk"] : []),
+    ...(opts.tools.ziggrep ? ["ziggrep"] : []),
+    ...(opts.tools.isymem ? ["isymem"] : []),
   ];
   if (mode === "full") {
-    const extras = [opts.tools.isymem && "`isymem`", opts.tools.ziggrep && "`ziggrep`", opts.tools.rtk && "`rtk`"]
-      .filter(Boolean)
-      .join(", ");
-    execLines.push(
-      `   - Usa \`shell_exec\` (con \`cwd: ${JSON.stringify(opts.cwd)}\`) para ${extras || "comandos del host"} con acceso completo al entorno.`,
+    bullets.push(
+      `\`shell_exec\` — host completo con cwd ${JSON.stringify(opts.cwd)}: ${grantedShellTools.join(", ") || "sin tools extra"}.`,
     );
   } else if (mode === "once") {
-    const uses = opts.shellUses ?? 1;
-    execLines.push(
-      `   - \`shell_exec\` está **acotado a ${uses} uso(s)** puntuales: encadena comandos en una sola llamada cuando necesites \`isymem\`/\`ziggrep\`, y usa \`codex_exec\` (sandbox) para todo lo demás.`,
+    bullets.push(
+      `\`shell_exec\` — acotado a ${opts.shellUses ?? 1} uso(s) puntuales: encadena todo en una llamada cuando necesites ${grantedShellTools.length > 0 ? grantedShellTools.map((t) => `\`${t}\``).join("/") : "el host"}, y deja el resto en \`codex_exec\`.`,
     );
   } else {
-    execLines.push("   - `shell_exec` está apagado en esta sesión: trabaja únicamente con `codex_exec` (y `codex_apply_patch` si es writable) dentro del sandbox.");
+    bullets.push("`shell_exec` está apagado en esta sesión: trabaja con `codex_exec` (y `codex_apply_patch` si es writable).");
   }
-  sections.push(execLines.join("\n"));
+  if (hasShell) {
+    bullets.push(
+      "Si una tool contesta `-32602`, el catálogo está desincronizado: no la reintentes, sigue con `codex_exec` (`codex_tool_inventory.server_tools` lista lo que el servidor sí anuncia).",
+    );
+  }
 
   const defaultTask = hasShell && opts.tools.isymem && opts.tools.rtk
-    ? "Para empezar: llama `codex_turn_start`, luego en `shell_exec` corre `isymem projects`, `isymem isymcp --open` y `rtk gain` para ver cómo trabajamos aquí, y dime qué encontraste."
+    ? "Para empezar: `codex_turn_start`, luego `isymem projects` y `rtk gain`, y dime qué encontraste."
     : hasShell && opts.tools.rtk
-      ? `Para empezar: llama \`codex_turn_start\`, luego corre \`rtk ls\` y \`rtk gain\` en ${opts.cwd} y dime el estado del workspace.`
-      : `Para empezar: llama \`codex_turn_start\`, revisa el workspace ${opts.cwd} con \`codex_exec\` y dime qué encontraste.`;
+      ? `Para empezar: \`codex_turn_start\`, luego \`rtk ls\` y \`rtk gain\` en ${opts.cwd}, y dime el estado del workspace.`
+      : `Para empezar: \`codex_turn_start\`, revisa ${opts.cwd} con \`codex_exec\` y dime qué encontraste.`;
 
   const taskLine = opts.task?.trim() ? `Tarea: ${opts.task.trim()}` : defaultTask;
 
   return [
-    `Trabaja como un agente local en ${opts.cwd} usando el mismo flujo de herramientas que las demás TUIs de esta máquina:`,
+    `Trabaja como un agente local en ${opts.cwd}. Estas tools ya están en la máquina y te ahorran trabajo:`,
     "",
-    sections.join("\n\n"),
+    bullets.map((b) => `- ${b}`).join("\n"),
     "",
     taskLine,
     "",
     `COMANDO: ${MENTION}`,
-    `turn_token: ${opts.token}`,
+    `turn_token: ${opts.token}${tokenValiditySuffix(opts)}`,
     "Primero llama codex_turn_start y lee bootstrap.content.",
   ].join("\n");
+}
+
+/** Sufijo de duración junto al token: "(válido 4h — caduca 29 nov, 20:14)". Vacío sin TTL. */
+function tokenValiditySuffix(opts: Pick<SandboxPromptOptions, "ttlMs" | "expiresAt">): string {
+  if (opts.ttlMs == null) return "";
+  const parts = [`válido ${formatTtl(opts.ttlMs)}`];
+  if (opts.expiresAt) {
+    const at = new Date(opts.expiresAt);
+    if (!Number.isNaN(at.getTime())) {
+      parts.push(
+        `caduca ${at.toLocaleString("es-MX", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`,
+      );
+    }
+  }
+  return ` (${parts.join(" — ")})`;
 }
 
 function formatTtl(ms: number): string {
@@ -435,6 +452,8 @@ export async function applySandboxExecConfig(cfg: SandboxExecConfig): Promise<vo
     shellUses: cfg.shellUses,
     tools: cfg.tools,
     task: cfg.task,
+    ttlMs: cfg.ttlMs,
+    expiresAt: session.expiresAt,
   });
 
   const cleanup = {
@@ -659,7 +678,7 @@ export async function sandboxStatus(rest: string[]): Promise<void> {
 }
 
 export const sandboxModule: CliModule = {
-  names: ["sandbox", "shell"],
+  names: ["sandbox"],
   async run(sub, rest) {
     if (sub === "help" || sub === "--help" || sub === "-h") {
       console.log(SANDBOX_HELP);

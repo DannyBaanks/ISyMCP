@@ -18,7 +18,7 @@ import { buildChatGPTCommand, CONNECTOR_NAME } from "./mcp/identity";
 import { readTraceSince, toolCards, traceSize, type ToolCard } from "./tool-trace";
 import { classifyWebError } from "./error-taxonomy";
 import {
-  CHAT_ID_RE, listChats, loadChat, saveChat,
+  CHAT_ID_RE, createChat, listChats, loadChat, saveChat,
   type ChatErrorKind, type ChatMessage, type ChatRecord,
 } from "./chats";
 import {
@@ -33,17 +33,17 @@ export type ChatPhase = "idle" | "queued" | "navigating" | "thinking";
 let active: { chat_id: string; phase: Exclude<ChatPhase, "idle" | "queued">; since: string; partial?: string; thought?: string; tools?
   : ToolCard[] } | null = null;
 let queued = 0;
-export function chatStatus(): { phase: ChatPhase; chat_id: string | null; queued: number; since: string | null; partial?: string; thought?: string; tools?
+export function chatStatus(): { phase: ChatPhase; chat_id: string | null; conversation_url: string | null; queued: number; since: string | null; partial?: string; thought?: string; tools?
   : ToolCard[] } {
   if (active) {
     return {
-      phase: active.phase, chat_id: active.chat_id, queued, since: active.since,
+      phase: active.phase, chat_id: active.chat_id, conversation_url: loadChat(active.chat_id)?.conversation_url ?? null, queued, since: active.since,
       ...(active.partial ? { partial: active.partial } : {}),
       ...(active.thought ? { thought: active.thought } : {}),
       ...(active.tools?.length ? { tools: active.tools } : {}),
     };
   }
-  return { phase: queued > 0 ? "queued" : "idle", chat_id: null, queued, since: null };
+  return { phase: queued > 0 ? "queued" : "idle", chat_id: null, conversation_url: null, queued, since: null };
 }
 
 // Bloqueos de seguridad de OpenAI: llegan como TEXTO del asistente, no como
@@ -81,6 +81,23 @@ export interface ChatTurnOutcome {
 function deriveTitle(message: string): string {
   const line = message.replace(/\s+/g, " ").trim();
   return line.length > 48 ? `${line.slice(0, 47)}…` : line || "Nuevo chat";
+}
+
+/**
+ * Dirección directa a .com: resuelve una conversación de chatgpt.com a su
+ * chat local (lo crea y lo liga si no existe). La URL manda; el chat local
+ * es solo el enlace interno del servidor, nunca la dirección del turno.
+ */
+export function resolveChatByConversationUrl(rawUrl: string, message: string): ChatRecord {
+  const canonical = canonicalConversationUrl(rawUrl);
+  if (!canonical) throw new ChatTurnError(400, "chat_bad_conversation_url", "conversation_url invalida (se espera https://chatgpt.com/c/<id>)");
+  const existing = listChats().find((other) => other.conversation_url === canonical);
+  if (existing) return existing;
+  const chat = createChat(deriveTitle(message));
+  chat.conversation_url = canonical;
+  chat.updated_at = new Date().toISOString();
+  saveChat(chat);
+  return chat;
 }
 
 export async function runChatTurn(
