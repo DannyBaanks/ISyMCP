@@ -101,6 +101,10 @@ export interface SandboxPromptOptions {
   shellUses?: number;
   tools: DetectedAgentTools;
   task?: string;
+  /** Duración de la sesión/token en ms (se muestra junto al token). */
+  ttlMs?: number;
+  /** Caducidad ISO de la sesión (se muestra junto al token). */
+  expiresAt?: string | null;
 }
 
 export function buildSandboxAgentPrompt(opts: SandboxPromptOptions): string {
@@ -114,35 +118,42 @@ export function buildSandboxAgentPrompt(opts: SandboxPromptOptions): string {
   const bullets: string[] = [];
   if (opts.tools.rtk) {
     bullets.push(
-      "`rtk` — salida compacta" +
-      (hasShell ? "" : " (también dentro de `codex_exec`)") +
-      ": prefija lo ruidoso (`rtk git status`, `rtk git diff`, `rtk ls`, `rtk find`, `rtk read <archivo>`) y `rtk gain` te dice cuánto has ahorrado.",
+      "`rtk` — salida compacta (también dentro de `codex_exec`): prefija lo ruidoso (`rtk git status`, `rtk git diff`, `rtk ls`, `rtk find`, `rtk read <archivo>`) y `rtk gain` te dice cuánto has ahorrado.",
     );
   }
   if (opts.tools.ziggrep && hasShell) {
-    bullets.push("`ziggrep` — buscar código sin ruido: `ziggrep -n PATRON .` (la ruta no es opcional: sin ella lee stdin).");
+    bullets.push("`ziggrep` — buscar código sin ruido (solo en `shell_exec`): `ziggrep -n PATRON .` (la ruta no es opcional: sin ella lee stdin).");
   }
   if (opts.tools.isymem && hasShell) {
     bullets.push(
-      "`isymem` — memoria de proyectos: `isymem projects` para el índice, `<proyecto>` para su tarjeta, `--open` para lo abierto, `recall <tema>` para buscar y `add <proyecto> --todo|--fail|--state <línea>` para anotar.",
+      "`isymem` — memoria de proyectos (solo en `shell_exec`): `isymem projects` para el índice, `<proyecto>` para su tarjeta, `--open` para lo abierto, `recall <tema>` para buscar y `add <proyecto> --todo|--fail|--state <línea>` para anotar.",
     );
   }
   bullets.push(`\`codex_exec\` — correr aislado en sandbox ${bwrap}, dentro de ${opts.cwd}.`);
   if (opts.writable) {
     bullets.push("`codex_apply_patch` — editar o crear archivos del workspace (patch nativo o diff unificado).");
   }
+  // shell_exec anuncia SOLO las tools otorgadas por el wizard (paso 5/6);
+  // antes decía siempre "isymem, rtk, ziggrep" aunque no estuvieran otorgadas.
+  const grantedShellTools = [
+    ...(opts.tools.rtk ? ["rtk"] : []),
+    ...(opts.tools.ziggrep ? ["ziggrep"] : []),
+    ...(opts.tools.isymem ? ["isymem"] : []),
+  ];
   if (mode === "full") {
-    bullets.push(`\`shell_exec\` — host completo con cwd ${JSON.stringify(opts.cwd)}: isymem, rtk, ziggrep y lo que haga falta.`);
+    bullets.push(
+      `\`shell_exec\` — host completo con cwd ${JSON.stringify(opts.cwd)}: ${grantedShellTools.join(", ") || "sin tools extra"}.`,
+    );
   } else if (mode === "once") {
     bullets.push(
-      `\`shell_exec\` — acotado a ${opts.shellUses ?? 1} uso(s) puntuales: encadena todo en una llamada cuando necesites \`isymem\`/\`ziggrep\`, y deja el resto en \`codex_exec\`.`,
+      `\`shell_exec\` — acotado a ${opts.shellUses ?? 1} uso(s) puntuales: encadena todo en una llamada cuando necesites ${grantedShellTools.length > 0 ? grantedShellTools.map((t) => `\`${t}\``).join("/") : "el host"}, y deja el resto en \`codex_exec\`.`,
     );
   } else {
     bullets.push("`shell_exec` está apagado en esta sesión: trabaja con `codex_exec` (y `codex_apply_patch` si es writable).");
   }
   if (hasShell) {
     bullets.push(
-      "Si una tool contesta `-32602` o `Tool ... not found`, el catálogo del conector está desincronizado: no la reintentes, sigue con `codex_exec` y pide reconectar. `codex_tool_inventory.server_tools` lista lo que el servidor sí anuncia.",
+      "Si una tool contesta `-32602`, el catálogo está desincronizado: no la reintentes, sigue con `codex_exec` (`codex_tool_inventory.server_tools` lista lo que el servidor sí anuncia).",
     );
   }
 
@@ -162,9 +173,24 @@ export function buildSandboxAgentPrompt(opts: SandboxPromptOptions): string {
     taskLine,
     "",
     `COMANDO: ${MENTION}`,
-    `turn_token: ${opts.token}`,
+    `turn_token: ${opts.token}${tokenValiditySuffix(opts)}`,
     "Primero llama codex_turn_start y lee bootstrap.content.",
   ].join("\n");
+}
+
+/** Sufijo de duración junto al token: "(válido 4h — caduca 29 nov, 20:14)". Vacío sin TTL. */
+function tokenValiditySuffix(opts: Pick<SandboxPromptOptions, "ttlMs" | "expiresAt">): string {
+  if (opts.ttlMs == null) return "";
+  const parts = [`válido ${formatTtl(opts.ttlMs)}`];
+  if (opts.expiresAt) {
+    const at = new Date(opts.expiresAt);
+    if (!Number.isNaN(at.getTime())) {
+      parts.push(
+        `caduca ${at.toLocaleString("es-MX", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`,
+      );
+    }
+  }
+  return ` (${parts.join(" — ")})`;
 }
 
 function formatTtl(ms: number): string {
@@ -426,6 +452,8 @@ export async function applySandboxExecConfig(cfg: SandboxExecConfig): Promise<vo
     shellUses: cfg.shellUses,
     tools: cfg.tools,
     task: cfg.task,
+    ttlMs: cfg.ttlMs,
+    expiresAt: session.expiresAt,
   });
 
   const cleanup = {
