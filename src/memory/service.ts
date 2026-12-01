@@ -54,8 +54,12 @@ function envOf(opts?: MemoryServiceOptions): Record<string, string | undefined> 
 
 /** Resuelve la ruta al script/binario ejecutable de `isymem` (`agent_memory.py`). */
 export function resolveIsymemBin(env: Record<string, string | undefined> = process.env): string {
+  if (env.ISYMEM_BIN?.trim()) {
+    const explicit = env.ISYMEM_BIN.trim();
+    if (existsSync(explicit)) return explicit;
+    throw new Error(`ISYMEM_BIN apunta a un archivo inexistente: ${explicit}`);
+  }
   const candidates: string[] = [];
-  if (env.ISYMEM_BIN?.trim()) candidates.push(env.ISYMEM_BIN.trim());
   if (env.HOME) candidates.push(join(env.HOME, ".local", "bin", "isymem"));
   const osHome = realUserHome(env);
   candidates.push(join(osHome, ".local", "bin", "isymem"));
@@ -185,7 +189,17 @@ function runIsymem(
   env: Record<string, string | undefined>,
   policy: MemoryPolicy,
 ): IsymemRunResult {
-  const bin = resolveIsymemBin(env);
+  let bin: string;
+  try {
+    bin = resolveIsymemBin(env);
+  } catch (err) {
+    return {
+      ok: false,
+      exit_code: -1,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+    };
+  }
   const baseEnv = scrubbedEnv(env, [
     "ISYMEM_BIN",
     "ISYMEM_DIR",
