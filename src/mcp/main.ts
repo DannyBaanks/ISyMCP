@@ -62,6 +62,7 @@ import { registerComfyTools } from "../comfyui/register";
 import { registerGitHubTools } from "../github/register";
 import { registerOpenSwiftTools } from "../openswift/register";
 import { registerHandoffTools } from "../handoff/register";
+import { registerMemoryTools } from "../memory/register";
 import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { executeShellCommand } from "../shell/executor";
@@ -1012,6 +1013,8 @@ if (!disableAux) {
   registerOpenSwiftTools(server);
 }
 registerHandoffTools(server);
+// Memoria persistente ISyMem × ISyMCP (sin turn_token; permisos revocables en memory-policy.json).
+registerMemoryTools(server);
 // Solo si el usuario creo tablero.json; apagado por defecto (ver src/tablero/config.ts).
 registerTableroTools(server);
 

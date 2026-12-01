@@ -73,7 +73,8 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "handoff": "Carga unificada en 1 paso de handoffs compactados por NVIDIA Nemotron en el Baúl (`compacted/`) junto con verificación viva de archivos, estado git y búsqueda `ziggrep`.",
   "hive": "Coordinación multi-agente headless en disco (extraída de isyco-worlds, sin GUI): registry, board.md, tasks.json, inboxes/outboxes y router.",
   "link": "Enlace cifrado E2E entre máquinas (munder-link@1 sobre LAN/Tailscale): peers, estado de oficina y delegación Hive.",
-  "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256."
+  "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256.",
+  "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución."
 };
 
 /** Entrada del CLI isymcp que las consolas usan para responder. */
@@ -1639,6 +1640,175 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       } catch (e) {
         return { ok: false, result: null, error: (e as Error).message };
       }
+    },
+  },
+  // ─── Familia memory (ISyMem × ISyMCP) ─────────────────────────────────────
+  {
+    name: "memory.projects",
+    family: "memory",
+    aliases: ["memory_projects"],
+    glossary: {
+      "description": "Lista los proyectos disponibles en ISyMem (L0/L1) en el banco compartido y/o espacio personal del agente.",
+      "parameters": {
+        "space": "'all' (defecto) | 'shared' | 'agent'",
+        "agent": "Espacio personal de agente (defecto 'chatgpt')",
+      },
+      "example": { "action": "memory.projects", "arguments": { "space": "all" } },
+    },
+    handler: async (args) => {
+      const { memoryProjects } = await import("../memory/service");
+      const res = memoryProjects(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.context",
+    family: "memory",
+    aliases: ["memory_context"],
+    glossary: {
+      "description": "Recupera la tarjeta compacta L1 + anclas L2 de un proyecto en ISyMem.",
+      "parameters": {
+        "project": "Nombre del proyecto (requerido, ej. 'isymcp', 'malbolge')",
+        "kinds": "Lista opcional de tipos de ancla: open, rules, state, fails, todo, ideas, done, all",
+        "space": "'all' (defecto) | 'shared' | 'agent'",
+        "agent": "Espacio personal de agente (defecto 'chatgpt')",
+      },
+      "example": { "action": "memory.context", "arguments": { "project": "isymcp", "kinds": ["open", "rules"] } },
+    },
+    handler: async (args) => {
+      const { memoryContext } = await import("../memory/service");
+      const res = memoryContext(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.recall",
+    family: "memory",
+    aliases: ["memory_recall"],
+    glossary: {
+      "description": "Busca recuerdos relevantes por ranking (y fallback literal) en espacio compartido y/o personal.",
+      "parameters": {
+        "query": "Consulta en español o inglés (requerido)",
+        "limit": "Máximo de resultados por espacio (defecto 6)",
+        "show": "true para devolver texto completo (L3)",
+        "space": "'all' (defecto) | 'shared' | 'agent'",
+        "agent": "Espacio personal de agente (defecto 'chatgpt')",
+      },
+      "example": { "action": "memory.recall", "arguments": { "query": "malbolge optimizacion" } },
+    },
+    handler: async (args) => {
+      const { memoryRecall } = await import("../memory/service");
+      const res = memoryRecall(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.show",
+    family: "memory",
+    aliases: ["memory_show"],
+    glossary: {
+      "description": "Lee una nota completa de ISyMem (L3) con metadatos de autor/evidencia/revisión y enlaces.",
+      "parameters": {
+        "slug": "Slug de la nota (o 'MEMORY' para el índice L0)",
+        "space": "'all' (defecto) | 'shared' | 'agent'",
+        "agent": "Espacio personal de agente (defecto 'chatgpt')",
+      },
+      "example": { "action": "memory.show", "arguments": { "slug": "isymcp-disk" } },
+    },
+    handler: async (args) => {
+      const { memoryShow } = await import("../memory/service");
+      const res = memoryShow(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.add",
+    family: "memory",
+    aliases: ["memory_add"],
+    glossary: {
+      "description": "Guarda una nota o ancla en ISyMem (por defecto en space='agent'; opcionalmente space='shared').",
+      "parameters": {
+        "space": "'agent' (defecto) | 'shared'",
+        "agent": "Espacio personal (defecto 'chatgpt')",
+        "project": "Proyecto asociado",
+        "kind": "Para ancla de 1 línea: fail | todo | rule | state | idea",
+        "slug": "Slug para nota completa",
+        "name": "Título de la nota",
+        "desc": "Resumen de 1 línea",
+        "body": "Contenido / observaciones",
+        "evidence": "hypothesis | observed | verified | demonstrated",
+        "source": "Fuente del hallazgo",
+        "revision": "Commit SHA o revisión",
+      },
+      "example": { "action": "memory.add", "arguments": { "space": "agent", "slug": "mi-hallazgo", "name": "Hallazgo", "body": "..." } },
+    },
+    handler: async (args) => {
+      const { memoryAdd } = await import("../memory/service");
+      const res = memoryAdd(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.update",
+    family: "memory",
+    aliases: ["memory_update"],
+    glossary: {
+      "description": "Actualiza una nota (append/replace), cierra un ancla (mode='close') o promueve una nota de espacio personal a compartido (mode='promote').",
+      "parameters": {
+        "mode": "'append' | 'replace' | 'close' | 'promote'",
+        "space": "'agent' (defecto) | 'shared'",
+        "slug": "Slug de la nota",
+        "anchor_id": "ID hex del ancla a cerrar",
+        "body": "Texto nuevo",
+        "evidence": "hypothesis | observed | verified | demonstrated",
+        "verified_by": "Agente u operador que verificó",
+      },
+      "example": { "action": "memory.update", "arguments": { "mode": "promote", "slug": "mi-hallazgo", "evidence": "verified", "verified_by": "codex" } },
+    },
+    handler: async (args) => {
+      const { memoryUpdate } = await import("../memory/service");
+      const res = memoryUpdate(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.history",
+    family: "memory",
+    aliases: ["memory_history"],
+    glossary: {
+      "description": "Consulta snapshots, versiones archivadas, evolución de un proyecto y auditoría reciente de ISyMem.",
+      "parameters": {
+        "slug": "Slug opcional",
+        "project": "Proyecto opcional",
+        "space": "'all' (defecto) | 'shared' | 'agent'",
+        "agent": "Espacio personal (defecto 'chatgpt')",
+      },
+      "example": { "action": "memory.history", "arguments": { "project": "isymcp" } },
+    },
+    handler: async (args) => {
+      const { memoryHistory } = await import("../memory/service");
+      const res = memoryHistory(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.forget",
+    family: "memory",
+    aliases: ["memory_forget"],
+    glossary: {
+      "description": "Archiva de forma no destructiva un recuerdo externo (isymem archive). Por defecto solo en space='agent'.",
+      "parameters": {
+        "slug": "Slug a archivar (requerido)",
+        "space": "'agent' (defecto) | 'shared' (requiere permiso forget_shared)",
+        "agent": "Espacio personal (defecto 'chatgpt')",
+        "reason": "Motivo para la auditoría",
+      },
+      "example": { "action": "memory.forget", "arguments": { "slug": "borrador-viejo", "space": "agent" } },
+    },
+    handler: async (args) => {
+      const { memoryForget } = await import("../memory/service");
+      const res = memoryForget(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
     },
   },
 ];
