@@ -40,6 +40,8 @@ export interface IsymemRunResult {
 
 export interface MemoryServiceOptions {
   env?: Record<string, string | undefined>;
+  /** Identidad fijada por el transporte/servidor (evita suplantación vía argumento del modelo). */
+  pinnedAgent?: string;
 }
 
 const VALID_MEMORY_TYPES = new Set(["project", "feedback", "user", "reference"]);
@@ -331,6 +333,36 @@ function buildProvenanceLine(fields: {
   return parts.join(" · ");
 }
 
+function resolvePinnedAgent(
+  opts: MemoryServiceOptions | undefined,
+  env: Record<string, string | undefined>,
+  policy: MemoryPolicy,
+): string | undefined {
+  if (opts?.pinnedAgent?.trim()) {
+    const raw = opts.pinnedAgent.trim().toLowerCase();
+    return raw === "none" ? undefined : normalizeAgentId(raw, policy.default_agent);
+  }
+  const envPin = env.ISYMCP_MEMORY_PINNED_AGENT?.trim();
+  if (envPin) {
+    return envPin.toLowerCase() === "none" ? undefined : normalizeAgentId(envPin, policy.default_agent);
+  }
+  return policy.pinned_agent;
+}
+
+function validateEvidenceBacking(
+  evidence: EvidenceLevel | undefined,
+  source: string | undefined,
+  revision: string | undefined,
+): string | null {
+  if ((evidence === "verified" || evidence === "demonstrated") && !source?.trim() && !revision?.trim()) {
+    return (
+      `evidence='${evidence}' requiere al menos 'source' o 'revision' con referencia verificable ` +
+      "(commit, log, test o artefacto). Usa 'hypothesis' u 'observed' si aún no tiene evidencia primaria."
+    );
+  }
+  return null;
+}
+
 function resolveSpacesForQuery(space: MemorySpaceQuery | undefined): MemorySpace[] {
   if (space === "shared") return ["shared"];
   if (space === "agent") return ["agent"];
@@ -343,11 +375,12 @@ function assertReadAccess(
   tool: string,
   auditExtra: Record<string, unknown>,
   env: Record<string, string | undefined>,
+  pinnedAgent?: string,
 ): { allowed: MemorySpace[]; deniedError?: string } {
   const allowed: MemorySpace[] = [];
   const deniedMessages: string[] = [];
   for (const s of spaces) {
-    const decision = checkMemoryAccess("read", s, agent, env);
+    const decision = checkMemoryAccess("read", s, agent, env, pinnedAgent);
     if (decision.ok) {
       allowed.push(s);
     } else {
@@ -369,9 +402,10 @@ export function memoryProjects(
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_projects", {}, env);
+  const access = assertReadAccess(requested, agent, "memory_projects", {}, env, pinned);
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -432,10 +466,11 @@ export function memoryContext(
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
   const project = normalizeProject(input.project);
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_context", { project }, env);
+  const access = assertReadAccess(requested, agent, "memory_context", { project }, env, pinned);
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -540,13 +575,14 @@ export function memoryRecall(
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
   const query = String(input.query ?? "").trim();
   if (!query) return { ok: false, error: "query requerida para memory_recall" };
 
   const limit = Math.max(1, Math.min(20, Math.trunc(input.limit ?? 6)));
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_recall", { query }, env);
+  const access = assertReadAccess(requested, agent, "memory_recall", { query }, env, pinned);
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -616,12 +652,13 @@ export function memoryShow(
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
   const rawSlug = String(input.slug ?? "").trim();
   const slug = /^(memory|memory\.md|index)$/i.test(rawSlug) ? "MEMORY" : normalizeSlug(rawSlug);
 
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_show", { slug }, env);
+  const access = assertReadAccess(requested, agent, "memory_show", { slug }, env, pinned);
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -713,11 +750,12 @@ export interface MemoryAddInput {
 export function memoryAdd(input: MemoryAddInput, opts?: MemoryServiceOptions): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
+  const pinned = resolvePinnedAgent(opts, env, policy);
   const space: MemorySpace = input.space === "shared" ? "shared" : "agent";
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
-  const author = normalizeAgentId(input.author, agent);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const author = pinned ? pinned : normalizeAgentId(input.author, agent);
 
-  const decision = checkMemoryAccess("write", space, agent, env);
+  const decision = checkMemoryAccess("write", space, agent, env, pinned);
   if (!decision.ok) {
     appendMemoryAudit(
       { tool: "memory_add", op: "write", decision: "deny", agent, space, project: input.project, slug: input.slug, reason: decision.reason },
@@ -727,6 +765,14 @@ export function memoryAdd(input: MemoryAddInput, opts?: MemoryServiceOptions): R
   }
 
   const evidence = normalizeEvidence(input.evidence) ?? (space === "agent" ? "hypothesis" : "observed");
+  const evErr = validateEvidenceBacking(evidence, input.source, input.revision);
+  if (evErr) {
+    appendMemoryAudit(
+      { tool: "memory_add", op: "write", decision: "deny", agent, space, project: input.project, slug: input.slug, evidence, reason: "evidence_unbacked" },
+      env,
+    );
+    return { ok: false, error: evErr };
+  }
 
   // Modo A: ancla de 1 línea en el ledger de un proyecto (`isymem add`)
   if (input.kind) {
@@ -869,20 +915,21 @@ export interface MemoryUpdateInput {
 export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptions): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
-  const author = normalizeAgentId(input.author, agent);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const author = pinned ? pinned : normalizeAgentId(input.author, agent);
   const mode = input.mode ?? (input.anchor_id ? "close" : "append");
 
   // Caso 1: promover una nota del espacio personal del agente al banco compartido
   if (mode === "promote") {
     if (!input.slug?.trim()) return { ok: false, error: "slug requerido para mode='promote'." };
     const slug = normalizeSlug(input.slug);
-    const readDec = checkMemoryAccess("read", "agent", agent, env);
+    const readDec = checkMemoryAccess("read", "agent", agent, env, pinned);
     if (!readDec.ok) {
       appendMemoryAudit({ tool: "memory_update", op: "read", decision: "deny", agent, space: "agent", slug, reason: readDec.reason }, env);
       return { ok: false, error: readDec.message };
     }
-    const writeDec = checkMemoryAccess("write", "shared", agent, env);
+    const writeDec = checkMemoryAccess("write", "shared", agent, env, pinned);
     if (!writeDec.ok) {
       appendMemoryAudit({ tool: "memory_update", op: "write", decision: "deny", agent, space: "shared", slug, reason: writeDec.reason }, env);
       return { ok: false, error: writeDec.message };
@@ -900,12 +947,19 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
       .trim();
 
     const evidence = normalizeEvidence(input.evidence) ?? "verified";
+    const effSource = input.source ?? `promoted from agent:${agent}/${slug}`;
+    const effRev = input.revision ?? parsed.revision;
+    const evErr = validateEvidenceBacking(evidence, effSource, effRev);
+    if (evErr) {
+      appendMemoryAudit({ tool: "memory_update", op: "write", decision: "deny", agent, space: "shared", slug, evidence, reason: "evidence_unbacked" }, env);
+      return { ok: false, error: evErr };
+    }
     const prov = buildProvenanceLine({
       evidence,
       author,
-      source: input.source ?? `promoted from agent:${agent}/${slug}`,
-      revision: input.revision ?? parsed.revision,
-      verifiedBy: input.verified_by ?? author,
+      source: effSource,
+      revision: effRev,
+      verifiedBy: pinned ? pinned : (input.verified_by ?? author),
     });
     const combinedBody = [bodyWithoutHeader, input.body?.trim(), prov].filter(Boolean).join("\n\n");
     const desc = input.desc?.trim() || parsed.description || `Promoted from agent:${agent}`;
@@ -929,7 +983,7 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
   }
 
   const space: MemorySpace = input.space === "shared" ? "shared" : "agent";
-  const decision = checkMemoryAccess("write", space, agent, env);
+  const decision = checkMemoryAccess("write", space, agent, env, pinned);
   if (!decision.ok) {
     appendMemoryAudit(
       { tool: "memory_update", op: "write", decision: "deny", agent, space, slug: input.slug, anchor_id: input.anchor_id, reason: decision.reason },
@@ -959,12 +1013,20 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
   }
   const slug = normalizeSlug(input.slug);
   const evidence = normalizeEvidence(input.evidence);
+  const evErr = validateEvidenceBacking(evidence, input.source, input.revision);
+  if (evErr) {
+    appendMemoryAudit(
+      { tool: "memory_update", op: "write", decision: "deny", agent, space, slug, evidence, reason: "evidence_unbacked" },
+      env,
+    );
+    return { ok: false, error: evErr };
+  }
   const provLine = buildProvenanceLine({
     evidence,
     author,
     source: input.source,
     revision: input.revision,
-    verifiedBy: input.verified_by,
+    verifiedBy: pinned ? (input.verified_by ? pinned : undefined) : input.verified_by,
   });
   const supersedesLine = input.supersedes?.trim() ? `Supersedes [[${normalizeSlug(input.supersedes)}]]` : "";
   const bodyParts = [input.body?.trim(), supersedesLine, provLine].filter(Boolean);
@@ -1030,11 +1092,12 @@ export function memoryHistory(
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
   const slug = input.slug?.trim() ? normalizeSlug(input.slug) : undefined;
   const project = input.project?.trim() ? normalizeProject(input.project) : undefined;
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_history", { slug, project }, env);
+  const access = assertReadAccess(requested, agent, "memory_history", { slug, project }, env, pinned);
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -1098,11 +1161,12 @@ export function memoryForget(
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
+  const pinned = resolvePinnedAgent(opts, env, policy);
   const space: MemorySpace = input.space === "shared" ? "shared" : "agent";
-  const agent = normalizeAgentId(input.agent, policy.default_agent);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
   const slug = normalizeSlug(input.slug);
 
-  const decision = checkMemoryAccess("archive", space, agent, env);
+  const decision = checkMemoryAccess("archive", space, agent, env, pinned);
   if (!decision.ok) {
     appendMemoryAudit(
       { tool: "memory_forget", op: "archive", decision: "deny", agent, space, slug, reason: decision.reason },

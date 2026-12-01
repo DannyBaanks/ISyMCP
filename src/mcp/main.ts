@@ -1014,7 +1014,10 @@ if (!disableAux) {
 }
 registerHandoffTools(server);
 // Memoria persistente ISyMem × ISyMCP (sin turn_token; permisos revocables en memory-policy.json).
-registerMemoryTools(server);
+// Identidad fijada al canal del túnel (defecto 'chatgpt'; ISYMCP_MEMORY_PINNED_AGENT=none para multi-agente local).
+registerMemoryTools(server, {
+  pinnedAgent: process.env.ISYMCP_MEMORY_PINNED_AGENT || "chatgpt",
+});
 // Solo si el usuario creo tablero.json; apagado por defecto (ver src/tablero/config.ts).
 registerTableroTools(server);
 

@@ -43,8 +43,14 @@ export interface MemoryPolicy {
   write_shared: boolean;
   /** Archivar notas del banco compartido (apagado por defecto: protege la memoria colectiva). */
   forget_shared: boolean;
+  /** Permitir leer espacios personales de OTROS agentes cuando hay identidad fijada (apagado por defecto). */
+  allow_cross_agent_read: boolean;
+  /** Permitir escribir/archivar en espacios personales de OTROS agentes (apagado por defecto). */
+  allow_cross_agent_write: boolean;
   /** Espacio de agente por defecto cuando el cliente no especifica `agent`. */
   default_agent: string;
+  /** Identidad fijada por el operador a nivel de política (opcional). */
+  pinned_agent?: string;
   /** Lista opcional de agentes permitidos (vacío/ausente = cualquier identificador válido). */
   allowed_agents?: string[];
   /** Override opcional de proyecto raíz para el banco compartido. */
@@ -61,6 +67,8 @@ export const DEFAULT_MEMORY_POLICY: MemoryPolicy = {
   write_agent: true,
   write_shared: true,
   forget_shared: false,
+  allow_cross_agent_read: false,
+  allow_cross_agent_write: false,
   default_agent: "chatgpt",
 };
 
@@ -145,10 +153,21 @@ export function readMemoryPolicy(env: Record<string, string | undefined> = proce
     write_agent: typeof fileData.write_agent === "boolean" ? fileData.write_agent : DEFAULT_MEMORY_POLICY.write_agent,
     write_shared: typeof fileData.write_shared === "boolean" ? fileData.write_shared : DEFAULT_MEMORY_POLICY.write_shared,
     forget_shared: typeof fileData.forget_shared === "boolean" ? fileData.forget_shared : DEFAULT_MEMORY_POLICY.forget_shared,
+    allow_cross_agent_read:
+      typeof fileData.allow_cross_agent_read === "boolean"
+        ? fileData.allow_cross_agent_read
+        : DEFAULT_MEMORY_POLICY.allow_cross_agent_read,
+    allow_cross_agent_write:
+      typeof fileData.allow_cross_agent_write === "boolean"
+        ? fileData.allow_cross_agent_write
+        : DEFAULT_MEMORY_POLICY.allow_cross_agent_write,
     default_agent:
       typeof fileData.default_agent === "string" && AGENT_ID_RX.test(fileData.default_agent.trim().toLowerCase())
         ? fileData.default_agent.trim().toLowerCase()
         : DEFAULT_MEMORY_POLICY.default_agent,
+    ...(typeof fileData.pinned_agent === "string" && AGENT_ID_RX.test(fileData.pinned_agent.trim().toLowerCase())
+      ? { pinned_agent: fileData.pinned_agent.trim().toLowerCase() }
+      : {}),
     ...(Array.isArray(fileData.allowed_agents)
       ? { allowed_agents: fileData.allowed_agents.map((a) => String(a).trim().toLowerCase()).filter((a) => AGENT_ID_RX.test(a)) }
       : {}),
@@ -203,6 +222,7 @@ export function checkMemoryAccess(
   space: MemorySpace,
   agent: string,
   env: Record<string, string | undefined> = process.env,
+  pinnedAgent?: string,
 ): MemoryAccessDecision {
   const policy = readMemoryPolicy(env);
   if (!policy.enabled) {
@@ -212,6 +232,27 @@ export function checkMemoryAccess(
       message: "DENIED: la memoria externa ISyMem está apagada por política del operador (`isymcp memory on` para habilitarla).",
     };
   }
+  const effectivePin = pinnedAgent ?? (env.ISYMCP_MEMORY_PINNED_AGENT?.trim() && env.ISYMCP_MEMORY_PINNED_AGENT.trim().toLowerCase() !== "none"
+    ? normalizeAgentId(env.ISYMCP_MEMORY_PINNED_AGENT, policy.default_agent)
+    : policy.pinned_agent);
+
+  if (effectivePin && space === "agent" && agent !== effectivePin) {
+    if (op === "read" && !policy.allow_cross_agent_read) {
+      return {
+        ok: false,
+        reason: "cross_agent_read_denied",
+        message: `DENIED: esta conexión está fijada al agente '${effectivePin}' y no tiene permiso para leer el espacio personal de '${agent}'.`,
+      };
+    }
+    if ((op === "write" || op === "archive") && !policy.allow_cross_agent_write) {
+      return {
+        ok: false,
+        reason: "agent_spoofing_denied",
+        message: `DENIED: esta conexión está fijada al agente '${effectivePin}' y no puede escribir ni archivar en el espacio personal de '${agent}'.`,
+      };
+    }
+  }
+
   if (policy.allowed_agents && policy.allowed_agents.length > 0 && !policy.allowed_agents.includes(agent)) {
     return {
       ok: false,
