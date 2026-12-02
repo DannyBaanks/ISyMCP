@@ -59,8 +59,40 @@ export interface ComposeDispatchRecord {
   approved_by?: string;
   result_summary?: string;
   commits?: string[];
+  /** Gate B: modo pedido por el solicitante, aprobado por el operador y efectivamente impuesto por el argv. */
+  requested_mode?: ComposeLaunchMode;
+  approved_mode?: ComposeLaunchMode;
+  launched_mode?: "plan" | "accept-edits" | "inherit" | "auto";
+  /** Quién cerró el despacho: agent (compose.complete), operator-cli o reconcile:monitor. */
+  completion_source?: string;
+  /** Gate D: última observación de reconciliación (no es un estado nuevo; `state` sigue siendo la verdad). */
+  observed?: ComposeObservation;
   created_at: string;
   updated_at: string;
+}
+
+export type ComposeLaunchMode = "plan" | "auto" | "accept-edits";
+
+/** Vista derivada del monitor. RESULT_PENDING = terminó pero sin evidencia suficiente para cerrar. */
+export interface ComposeObservation {
+  lifecycle: "RUNNING" | "RESULT_PENDING" | "RECONCILIATION_REQUIRED" | "TERMINAL_READY";
+  reason: string;
+  task_id?: string;
+  task_state?: string;
+  artifact_hash?: string;
+  evidence_refs?: string[];
+  checked_at: string;
+}
+
+/** Fila mínima del monitor que la reconciliación necesita (inyectable en tests). */
+export interface ComposeTaskSnapshot {
+  task_id: string;
+  state: string;
+  reason?: string;
+  conversation_ref?: string;
+  result_json?: string | null;
+  receipt_hmac_present?: boolean;
+  updated_at?: number;
 }
 
 export interface ComposeStore {
@@ -74,6 +106,8 @@ export interface ComposeServiceOptions extends MemoryServiceOptions {
   spawnFn?: typeof spawnAgentTui;
   /** Override opcional del checkGate para pruebas. */
   gateFn?: typeof checkGate;
+  /** Override de la lectura de tareas del monitor (tests sin tocar el sqlite real). */
+  taskLookupFn?: (taskId: string) => ComposeTaskSnapshot | null;
 }
 
 const VALID_AGENTS = new Set([
@@ -327,12 +361,13 @@ async function executeDispatchRecord(
   const taskId = rec.task_id ?? `compose-${rec.dispatch_id}`;
   const operationId = rec.operation_id ?? `op-${rec.compose_slug}-r${rec.revision}`;
 
+  const requestedMode: ComposeLaunchMode = extra.mode ?? "auto";
   const res = await spawn({
     agent: rec.agent,
     prompt,
     cwd: rec.workspace_path,
     title: `Compose: ${rec.compose_slug} (${rec.agent})`,
-    mode: extra.mode ?? "auto",
+    mode: requestedMode,
     terminalPreference: extra.terminal ?? "auto",
     dangerouslySkipPermissions: false,
     includeMonitorHint: true,
@@ -343,6 +378,13 @@ async function executeDispatchRecord(
   if (!res.ok) {
     return { ok: false, spawn: res, error: res.error ?? "spawnAgentTui falló" };
   }
+  // Gate B: un modo restringido aprobado tiene que constar como impuesto por el lanzador.
+  // Si el lanzador no lo confirma, la sesión ya existe pero el despacho se registra FAILED, no DISPATCHED.
+  if (requestedMode !== "auto" && res.launchedMode !== requestedMode) {
+    return { ok: false, spawn: res, error: `mode_not_enforced: se pidió '${requestedMode}' y el lanzador informó '${String(res.launchedMode ?? "desconocido")}'.` };
+  }
+  rec.launched_mode = res.launchedMode ?? (requestedMode === "auto" ? "inherit" : requestedMode);
+  if (res.consoleId) rec.console_id = res.consoleId;
   rec.task_id = taskId;
   rec.operation_id = operationId;
   return { ok: true, spawn: res };
@@ -409,6 +451,7 @@ export async function composeDispatch(
     persist_result: persistResult,
     state: "PENDING_APPROVAL",
     requested_by: requestedBy,
+    requested_mode: input.mode ?? "auto",
     created_at: now,
     updated_at: now,
   };
@@ -472,6 +515,7 @@ export async function composeDispatch(
   }
 
   record.state = "DISPATCHED";
+  record.approved_mode = input.mode ?? "auto";
   record.approved_by = "policy:auto";
   record.reason = "dispatched_auto";
   record.updated_at = new Date().toISOString();
@@ -519,6 +563,7 @@ export async function composeApprove(
   }
 
   rec.state = "DISPATCHED";
+  rec.approved_mode = input.mode ?? "auto";
   rec.approved_by = input.approved_by ?? "operator";
   rec.reason = "operator_approved";
   rec.updated_at = new Date().toISOString();
@@ -566,6 +611,8 @@ export function composeComplete(
     result_summary: string;
     commits?: string[];
     agent?: string;
+    /** agent (defecto) | operator-cli | reconcile:monitor */
+    source?: string;
   },
   opts?: ComposeServiceOptions,
 ): Record<string, unknown> {
@@ -575,7 +622,20 @@ export function composeComplete(
   if (!rec) return { ok: false, error: `dispatch_id '${input.dispatch_id}' no encontrado.` };
 
   const finalState = input.status ?? "COMPLETED";
+  if (!["COMPLETED", "FAILED", "CANCELLED"].includes(finalState)) {
+    return { ok: false, error: `estado final inválido '${String(finalState)}'.` };
+  }
+  // Gate D: transiciones legítimas. Terminal es absorbente; repetir el mismo cierre es idempotente
+  // (sin un segundo ancla en ISyMem). Lo que nunca se lanzó solo puede cancelarse.
+  if (TERMINAL_STATES.has(rec.state)) {
+    if (rec.state === finalState) return { ok: true, already: true, dispatch: rec };
+    return { ok: false, error: `transición inválida: '${rec.dispatch_id}' ya está ${rec.state}; no pasa a ${finalState}.`, dispatch: rec };
+  }
+  if ((rec.state === "PENDING_APPROVAL" || rec.state === "DRAFT") && finalState !== "CANCELLED") {
+    return { ok: false, error: `transición inválida: '${rec.dispatch_id}' nunca se lanzó (${rec.state}); solo puede cancelarse.`, dispatch: rec };
+  }
   rec.state = finalState;
+  rec.completion_source = input.source ?? "agent";
   rec.result_summary = String(input.result_summary ?? "").trim();
   if (Array.isArray(input.commits)) rec.commits = input.commits.map(String);
   rec.updated_at = new Date().toISOString();
@@ -601,7 +661,7 @@ export function composeComplete(
   }
 
   appendComposeAudit(
-    { action: "compose.complete", ok: true, dispatch_id: rec.dispatch_id, state: finalState, agent: rec.agent },
+    { action: "compose.complete", ok: true, dispatch_id: rec.dispatch_id, state: finalState, agent: rec.agent, source: rec.completion_source },
     env,
   );
 
@@ -610,4 +670,152 @@ export function composeComplete(
     dispatch: rec,
     ...(persistedAnchor ? { persisted_result: persistedAnchor } : {}),
   };
+}
+
+// ─── 5. compose.reconcile (Gate D: cierre Compose ↔ Monitor con evidencia) ───
+
+const TERMINAL_STATES = new Set<ComposeDispatchState>(["COMPLETED", "FAILED", "CANCELLED"]);
+const ACTIVE_TASK_STATES = new Set(["QUEUED", "AWAITING_APPROVAL", "READY", "CLAIMED", "RUNNING"]);
+
+function defaultTaskLookup(env: Record<string, string | undefined>): (taskId: string) => ComposeTaskSnapshot | null {
+  return (taskId) => {
+    const dbPath = env.CODEX_WEB_HTTP_MONITOR_DB?.trim() || join(bridgeHome(env), "remote-monitor.sqlite");
+    if (!existsSync(dbPath)) return null;
+    // Solo lectura: reconciliar nunca escribe en el monitor.
+    const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const row = db
+        .query("SELECT task_id, state, reason, conversation_ref, result_json, receipt_hmac IS NOT NULL AS receipt, updated_at FROM tasks WHERE task_id = ?")
+        .get(taskId) as Record<string, unknown> | null;
+      if (!row) return null;
+      return {
+        task_id: String(row.task_id),
+        state: String(row.state),
+        reason: String(row.reason ?? ""),
+        conversation_ref: String(row.conversation_ref ?? ""),
+        result_json: (row.result_json as string | null) ?? null,
+        receipt_hmac_present: Boolean(row.receipt),
+        updated_at: Number(row.updated_at ?? 0),
+      };
+    } finally {
+      db.close();
+    }
+  };
+}
+
+function extractMemoryRefs(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/\[\[([a-z0-9][a-z0-9._-]{0,120})\]\]/gi)) out.add(m[1]!.toLowerCase());
+  return [...out];
+}
+
+/**
+ * Compara el despacho con su tarea del monitor y decide si puede cerrarse.
+ * - Nunca cierra por exit 0, resumen del LLM ni muerte de PID solos: exige tarea terminal ligada
+ *   (task_id y consola del despacho), receipt del monitor y al menos una referencia de evidencia
+ *   que exista en ISyMem distinta del propio compose.
+ * - `apply` es explícito; sin él solo informa. Idempotente: un despacho terminal no cambia.
+ */
+export function composeReconcile(
+  input: { dispatch_id: string; apply?: boolean },
+  opts?: ComposeServiceOptions,
+): Record<string, unknown> {
+  const env = envOf(opts);
+  const store = readComposeStore(env);
+  const rec = store.dispatches.find((d) => d.dispatch_id === input.dispatch_id);
+  if (!rec) return { ok: false, error: `dispatch_id '${input.dispatch_id}' no encontrado.` };
+  if (TERMINAL_STATES.has(rec.state)) return { ok: true, action: "none", reason: "already_terminal", dispatch: rec };
+  if (rec.state !== "DISPATCHED" && rec.state !== "RUNNING") {
+    return { ok: true, action: "none", reason: `not_launched:${rec.state}`, dispatch: rec };
+  }
+
+  const now = new Date().toISOString();
+  const observe = (o: Omit<ComposeObservation, "checked_at">, extra: Record<string, unknown> = {}) => {
+    rec.observed = { ...o, checked_at: now };
+    if (input.apply) {
+      rec.updated_at = now;
+      writeComposeStore(store, env);
+      appendComposeAudit({ action: "compose.reconcile", ok: true, dispatch_id: rec.dispatch_id, lifecycle: o.lifecycle, reason: o.reason }, env);
+    }
+    return { ok: true, action: "observe", applied: input.apply === true, observed: rec.observed, dispatch: rec, ...extra };
+  };
+
+  if (!rec.task_id) return observe({ lifecycle: "RECONCILIATION_REQUIRED", reason: "dispatch_without_task_id" });
+  const lookup = opts?.taskLookupFn ?? defaultTaskLookup(env);
+  let task: ComposeTaskSnapshot | null;
+  try {
+    task = lookup(rec.task_id);
+  } catch (e) {
+    return observe({ lifecycle: "RECONCILIATION_REQUIRED", reason: `monitor_unreadable:${String(e).slice(0, 120)}`, task_id: rec.task_id });
+  }
+  if (!task) return observe({ lifecycle: "RECONCILIATION_REQUIRED", reason: "task_not_found", task_id: rec.task_id });
+  if (task.task_id !== rec.task_id) return observe({ lifecycle: "RECONCILIATION_REQUIRED", reason: "task_identity_mismatch", task_id: rec.task_id });
+  if (rec.console_id && task.conversation_ref && task.conversation_ref !== `console:${rec.console_id}`) {
+    return observe({ lifecycle: "RECONCILIATION_REQUIRED", reason: "console_identity_mismatch", task_id: rec.task_id, task_state: task.state });
+  }
+  if (ACTIVE_TASK_STATES.has(task.state)) return observe({ lifecycle: "RUNNING", reason: "task_active", task_id: rec.task_id, task_state: task.state });
+
+  let result: { output_summary?: string; artifact_hash?: string } = {};
+  try {
+    result = task.result_json ? JSON.parse(task.result_json) : {};
+  } catch {
+    return observe({ lifecycle: "RECONCILIATION_REQUIRED", reason: "result_json_corrupt", task_id: rec.task_id, task_state: task.state });
+  }
+  const summary = String(result.output_summary ?? "").replace(/^\[ARGON-ACK\]\s*/, "").trim();
+  const base = { task_id: rec.task_id, task_state: task.state, ...(result.artifact_hash ? { artifact_hash: result.artifact_hash } : {}) };
+
+  if (task.state === "FAILED" || task.state === "CANCELLED") {
+    const finalState = task.state as "FAILED" | "CANCELLED";
+    if (!input.apply) return observe({ lifecycle: "TERMINAL_READY", reason: `task_${finalState.toLowerCase()}`, ...base }, { proposed_state: finalState });
+    const done = composeComplete(
+      { dispatch_id: rec.dispatch_id, status: finalState, result_summary: `[reconcile:monitor ${rec.task_id}] ${summary || task.reason || finalState}`.slice(0, 2000), source: "reconcile:monitor" },
+      opts,
+    );
+    return { ok: done.ok !== false, action: "closed", applied: true, proposed_state: finalState, result: done };
+  }
+  if (task.state !== "SUCCEEDED") return observe({ lifecycle: "RECONCILIATION_REQUIRED", reason: `task_state_${task.state.toLowerCase()}`, ...base });
+
+  // SUCCEEDED: el éxito del monitor no basta; hace falta receipt + evidencia resoluble.
+  if (!summary) return observe({ lifecycle: "RESULT_PENDING", reason: "empty_result_summary", ...base });
+  if (task.receipt_hmac_present === false) return observe({ lifecycle: "RESULT_PENDING", reason: "missing_monitor_receipt", ...base });
+  const refs = extractMemoryRefs(summary).filter((r) => r !== rec.compose_slug);
+  const resolved = refs.filter((slug) => {
+    const shown = memoryShow({ slug, space: "all", agent: rec.agent }, opts);
+    return shown.ok !== false && Array.isArray(shown.matches) && shown.matches.length > 0;
+  });
+  if (resolved.length === 0) {
+    return observe({ lifecycle: "RESULT_PENDING", reason: refs.length ? "evidence_refs_unresolved" : "no_evidence_refs", evidence_refs: refs, ...base });
+  }
+  if (!input.apply) {
+    return observe({ lifecycle: "TERMINAL_READY", reason: "evidence_sufficient", evidence_refs: resolved, ...base }, { proposed_state: "COMPLETED" });
+  }
+  rec.observed = { lifecycle: "TERMINAL_READY", reason: "evidence_sufficient", evidence_refs: resolved, ...base, checked_at: now };
+  writeComposeStore(store, env);
+  const done = composeComplete(
+    {
+      dispatch_id: rec.dispatch_id,
+      status: "COMPLETED",
+      result_summary: `[reconcile:monitor ${rec.task_id} ${result.artifact_hash ?? ""}] evidencia: ${resolved.map((r) => `[[${r}]]`).join(", ")}. ${summary}`.slice(0, 2000),
+      source: "reconcile:monitor",
+    },
+    opts,
+  );
+  return { ok: done.ok !== false, action: "closed", applied: true, proposed_state: "COMPLETED", evidence_refs: resolved, result: done };
+}
+
+/**
+ * Gancho del evento terminal autenticado (consola con su token hace --complete/--fail):
+ * reconcilia el despacho dueño de esa tarea sin depender de que el modelo llame compose.complete.
+ * Sin despacho ligado no hace nada. Nunca lanza: el cierre de la tarea del monitor ya ocurrió.
+ */
+export function composeReconcileByTask(taskId: string, opts?: ComposeServiceOptions): Record<string, unknown> | null {
+  try {
+    const store = readComposeStore(envOf(opts));
+    const rec = store.dispatches.find((d) => d.task_id === taskId);
+    if (!rec) return null;
+    return composeReconcile({ dispatch_id: rec.dispatch_id, apply: true }, opts);
+  } catch (e) {
+    return { ok: false, error: `compose_reconcile_failed: ${String(e).slice(0, 200)}` };
+  }
 }

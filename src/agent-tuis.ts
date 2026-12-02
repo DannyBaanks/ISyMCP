@@ -39,6 +39,27 @@ export interface AgentTuiDef {
   listener: ListenerStyle;
   /** Espera antes de pegar el prompt inicial (promptVia "inject"). */
   injectDelayMs?: number;
+  /** argv que impone un modo restringido; ausente = no soportado (fail-closed). */
+  permissionModeArgs?: (mode: "plan" | "accept-edits") => string[];
+}
+
+export type LaunchModeResolution =
+  | { ok: true; launched_mode: "plan" | "accept-edits" | "inherit"; args: string[] }
+  | { ok: false; error: "mode_unsupported" | "mode_invalid"; message: string };
+
+/**
+ * Traduce el modo pedido a argv efectivo. "auto"/ausente = hereda el default del harness (sin flag).
+ * Un modo restringido que el agente no puede imponer NO se degrada en silencio: falla.
+ */
+export function resolveLaunchMode(def: AgentTuiDef, mode: string | undefined): LaunchModeResolution {
+  if (mode === undefined || mode === "" || mode === "auto") return { ok: true, launched_mode: "inherit", args: [] };
+  if (mode !== "plan" && mode !== "accept-edits") {
+    return { ok: false, error: "mode_invalid", message: `Modo '${mode}' inválido (auto|plan|accept-edits).` };
+  }
+  if (!def.permissionModeArgs || def.promptVia !== "argv") {
+    return { ok: false, error: "mode_unsupported", message: `${def.label} no puede imponer el modo '${mode}' al lanzarse; no se lanza en otro modo.` };
+  }
+  return { ok: true, launched_mode: mode, args: def.permissionModeArgs(mode) };
 }
 
 /** Vista del catálogo único (src/agents/catalog.ts): los agentes que tienen consola. */
@@ -69,7 +90,13 @@ export function findAgentBinary(def: AgentTuiDef, pathEnv = process.env.PATH ?? 
 /** argv completo del agente (sin terminal ni wrapper). */
 export function agentArgv(def: AgentTuiDef, bin: string, prompt: string, opts: { mode?: string; cliPath?: string } = {}): string[] {
   const base = [bin, ...(def.baseArgs ?? [])];
-  return def.promptVia === "argv" && def.promptArgs ? [...base, ...def.promptArgs(prompt, opts)] : base;
+  const res = resolveLaunchMode(def, opts.mode);
+  if (res.ok === false) {
+    const bad = res as Extract<LaunchModeResolution, { ok: false }>;
+    throw new Error(`${bad.error}: ${bad.message}`);
+  }
+  // El flag de modo va antes del prompt: promptArgs de claude termina en --allowedTools (variádico).
+  return def.promptVia === "argv" && def.promptArgs ? [...base, ...res.args, ...def.promptArgs(prompt, opts)] : base;
 }
 
 export function agentIds(): string[] {
