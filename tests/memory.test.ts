@@ -360,8 +360,10 @@ describe("ISyMem × ISyMCP", () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       "memory_add",
       "memory_context",
+      "memory_export",
       "memory_forget",
       "memory_history",
+      "memory_import",
       "memory_projects",
       "memory_recall",
       "memory_show",

@@ -10,12 +10,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { appendTrace } from "../tool-trace";
-import { EVIDENCE_LEVELS } from "./policy";
+import { EVIDENCE_LEVELS, SENSITIVITY_LEVELS } from "./policy";
 import {
   memoryAdd,
   memoryContext,
+  memoryExport,
   memoryForget,
   memoryHistory,
+  memoryImport,
   memoryProjects,
   memoryRecall,
   memoryShow,
@@ -23,9 +25,11 @@ import {
   type MemoryServiceOptions,
 } from "./service";
 
-const spaceQueryEnum = z.enum(["all", "shared", "agent"]);
-const spaceWriteEnum = z.enum(["agent", "shared"]);
+const spaceQueryEnum = z.enum(["all", "shared", "agent", "personal"]);
+const spaceWriteEnum = z.enum(["agent", "shared", "personal"]);
 const evidenceEnum = z.enum(EVIDENCE_LEVELS as [string, ...string[]]);
+const sensitivityEnum = z.enum(SENSITIVITY_LEVELS as [string, ...string[]]);
+const claimKindEnum = z.enum(["user_statement", "observation", "inference"]);
 const memoryTypeEnum = z.enum(["project", "feedback", "user", "reference"]);
 const anchorKindEnum = z.enum(["fail", "todo", "rule", "state", "idea"]);
 
@@ -68,10 +72,11 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
     "memory_projects",
     {
       description:
-        "Lista los proyectos disponibles en ISyMem (L0/L1): conteo de memorias, todos/fails abiertos y espacios personales por agente. No requiere turn_token.",
+        "Lista los proyectos o categorías disponibles en ISyMem (L0/L1): conteo de memorias, todos/fails abiertos, espacios personales por agente y contexto personal del usuario (`personal:<user>`). No requiere turn_token.",
       inputSchema: {
-        space: spaceQueryEnum.optional().default("all").describe("Espacio a consultar: 'all' (shared + personal), 'shared' o 'agent'."),
+        space: spaceQueryEnum.optional().default("all").describe("Espacio a consultar: 'all', 'shared', 'agent' o 'personal'."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt', ej. 'claude', 'codex', 'gemini')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal' (por defecto configurado por política)."),
       },
     },
     runTraced("memory_projects", (i) => memoryProjects(i, opts)),
@@ -81,16 +86,17 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
     "memory_context",
     {
       description:
-        "Recupera el contexto compacto de un proyecto (L1 tarjeta + L2 anclas filtradas: open, rules, state, fails, todo, ideas, done, all) sin leer notas completas innecesarias.",
+        "Recupera el contexto compacto de un proyecto o categoría personal (L1 tarjeta + L2 anclas filtradas: open, rules, state, fails, todo, ideas, done, all) sin leer notas completas innecesarias.",
       inputSchema: {
-        project: z.string().min(1).max(64).describe("Nombre del proyecto en ISyMem (ej. 'isymcp', 'malbolge', 'isyinfer', 'isymusic', 'wins')."),
+        project: z.string().min(1).max(64).describe("Nombre del proyecto en shared/agent o categoría en personal (ej. 'identity', 'interests', 'communication', 'instructions', 'ecosystem')."),
         kinds: z
           .array(z.enum(["open", "all", "done", "fail", "fails", "todo", "todos", "rules", "rule", "state", "ideas", "idea"]))
           .optional()
           .describe("Tipos de anclas L2 a incluir (por defecto ['open', 'rules'])."),
         include_anchors: z.boolean().optional().default(true).describe("false para devolver solo la tarjeta L1."),
-        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared' o 'agent'."),
+        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared', 'agent' o 'personal'."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
       },
     },
     runTraced("memory_context", (i) => memoryContext(i, opts)),
@@ -100,13 +106,14 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
     "memory_recall",
     {
       description:
-        "Busca recuerdos relevantes por ranking (y fallback literal) respetando niveles progresivos de ISyMem. Devuelve claramente qué proviene del banco compartido ('shared') y qué del espacio personal ('agent:<id>').",
+        "Busca recuerdos relevantes por ranking (y fallback literal) respetando niveles progresivos de ISyMem. Distingue claramente entre banco compartido ('shared'), memoria del agente ('agent:<id>') y contexto personal del usuario ('personal:<user>').",
       inputSchema: {
         query: z.string().min(1).max(400).describe("Consulta en español o inglés sobre lo que quieres recordar o investigar."),
         limit: z.number().int().min(1).max(20).optional().default(6).describe("Máximo de resultados por espacio (por defecto 6)."),
         show: z.boolean().optional().default(false).describe("true para incluir el texto completo de cada hit (L3)."),
-        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared' o 'agent'."),
+        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared', 'agent' o 'personal'."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
         literal_fallback: z.boolean().optional().default(true).describe("Si recall no halla hits, intenta búsqueda literal."),
       },
     },
@@ -117,11 +124,12 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
     "memory_show",
     {
       description:
-        "Recupera una nota completa de ISyMem (L3) con sus metadatos (autor, fecha, nivel de evidencia, fuente, revisión) y enlaces [[links]]/backlinks. Usa 'MEMORY' para ver el índice L0.",
+        "Recupera una nota completa de ISyMem (L3) con sus metadatos (autor, fecha, nivel de evidencia, procedencia, sensibilidad) y enlaces [[links]]/backlinks. Usa 'MEMORY' para ver el índice L0.",
       inputSchema: {
         slug: z.string().min(1).max(120).describe("Slug de la nota (sin .md) o 'MEMORY' para el índice L0."),
-        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared' o 'agent'."),
+        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared', 'agent' o 'personal'."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
         include_links: z.boolean().optional().default(true).describe("Incluir enlaces salientes y backlinks."),
       },
     },
@@ -136,10 +144,11 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
         "Por defecto guarda en space='agent' (espacio personal del agente) para no mezclar hipótesis con hechos verificados; usa space='shared' para hechos verificados por proyecto. " +
         "Rechaza secretos automáticamente. Nunca otorga permisos de ejecución.",
       inputSchema: {
-        space: spaceWriteEnum.optional().default("agent").describe("Destino: 'agent' (espacio personal, por defecto) o 'shared' (banco compartido por proyecto)."),
+        space: spaceWriteEnum.optional().default("agent").describe("Destino: 'agent' (espacio del agente), 'shared' (banco compartido) o 'personal' (contexto personal del usuario)."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
         author: z.string().max(32).optional().describe("Autor registrado en la nota (por defecto igual a agent)."),
-        project: z.string().max(64).optional().describe("Proyecto asociado (obligatorio si usas `kind`; en notas las agrupa bajo hub-<project>)."),
+        project: z.string().max(64).optional().describe("Proyecto asociado (en space='personal', categoría: identity, interests, relationships, history, projects, skills, thinking, communication, instructions, plans, lessons, ecosystem o personalizada)."),
         kind: anchorKindEnum.optional().describe("Si se especifica, guarda un ancla de 1 línea en el ledger del proyecto: fail | todo | rule | state | idea."),
         text: z.string().max(2000).optional().describe("Texto del ancla (o respaldo de body)."),
         link: z.string().max(120).optional().describe("Slug enlazado como [[slug]] al guardar un ancla."),
@@ -154,6 +163,10 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
         source: z.string().max(240).optional().describe("Fuente del recuerdo (conversación, benchmark, archivo, etc.)."),
         revision: z.string().max(120).optional().describe("Commit SHA, tag o revisión asociada."),
         verified_by: z.string().max(64).optional().describe("Quién verificó el hallazgo (ej. 'codex', 'gemini', 'danny')."),
+        occurred_at: z.string().max(40).optional().describe("Fecha original del acontecimiento (YYYY-MM-DD / YYYY-MM / ISO-8601), distinta a la fecha de importación."),
+        claim_kind: claimKindEnum.optional().describe("Naturaleza en space='personal': user_statement | observation | inference."),
+        sensitivity: sensitivityEnum.optional().describe("Sensibilidad en space='personal': public | normal | sensitive | private."),
+        evidence_quote: z.string().max(1000).optional().describe("Cita textual breve de respaldo si está disponible."),
       },
     },
     runTraced("memory_add", (i) => memoryAdd(i, opts)),
@@ -165,8 +178,9 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
       description:
         "Actualiza una memoria existente (anexa actualización por defecto, reemplaza con snapshot previo si mode='replace', cierra un ancla todo/fail si mode='close' o anchor_id, o promueve una observación personal al banco compartido con mode='promote').",
       inputSchema: {
-        space: spaceWriteEnum.optional().default("agent").describe("Espacio a actualizar: 'agent' o 'shared'."),
+        space: spaceWriteEnum.optional().default("agent").describe("Espacio a actualizar: 'agent', 'shared' o 'personal'."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
         author: z.string().max(32).optional().describe("Autor de la actualización (por defecto igual a agent)."),
         mode: z.enum(["append", "replace", "close", "promote"]).optional().describe("Modo: append (anexar), replace (reescribir con snapshot), close (cerrar ancla) o promote (promover de agent a shared)."),
         slug: z.string().max(120).optional().describe("Slug de la nota a actualizar o promover."),
@@ -197,8 +211,9 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
       inputSchema: {
         slug: z.string().max(120).optional().describe("Slug específico para listar sus snapshots y versiones archivadas."),
         project: z.string().max(64).optional().describe("Proyecto para incluir su línea de tiempo completa de anclas (--all)."),
-        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared' o 'agent'."),
+        space: spaceQueryEnum.optional().default("all").describe("Espacio: 'all', 'shared', 'agent' o 'personal'."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
         include_audit: z.boolean().optional().default(true).describe("Incluir registro de auditoría reciente de consultas/escrituras."),
         audit_limit: z.number().int().min(1).max(100).optional().default(15).describe("Máximo de eventos de auditoría a devolver."),
       },
@@ -211,14 +226,73 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
     {
       description:
         "Archiva de forma NO destructiva un recuerdo externo (`isymem archive <slug>`: mueve el archivo a archive/ y quita su entrada del índice; siempre restaurable). " +
-        "Por defecto opera en space='agent'. Archivar en space='shared' está denegado salvo que el operador lo habilite explícitamente.",
+        "Por defecto opera en space='agent'. Archivar en space='shared' o space='personal' está denegado salvo que el operador lo habilite explícitamente.",
       inputSchema: {
         slug: z.string().min(1).max(120).describe("Slug del recuerdo a archivar."),
-        space: spaceWriteEnum.optional().default("agent").describe("Espacio: 'agent' (por defecto) o 'shared' (requiere permiso forget_shared)."),
+        space: spaceWriteEnum.optional().default("agent").describe("Espacio: 'agent' (por defecto), 'shared' o 'personal'."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
+        user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
         reason: z.string().max(240).optional().describe("Motivo breve para dejar registrado en la auditoría."),
       },
     },
     runTraced("memory_forget", (i) => memoryForget(i, opts)),
+  );
+
+  server.registerTool(
+    "memory_import",
+    {
+      description:
+        "Importación masiva e incremental (formato isypc.v1) hacia el contexto personal del usuario (`personal:<user>`). " +
+        "Soporta lotes, dry_run (previsualización sin escribir), deduplicación exacta y semántica, idempotencia, reanudación vía batch_id, preservación de contradicciones (nunca borra), procedencia multi-asistente y rechazo automático de secretos.",
+      inputSchema: {
+        user: z.string().max(32).optional().describe("ID de usuario destino en personal:<user> (por defecto el configurado por política)."),
+        agent: z.string().max(32).optional().describe("Agente que realiza la importación."),
+        batch_id: z.string().max(80).optional().describe("Identificador estable del lote para reanudación idempotente tras interrupciones."),
+        dry_run: z.boolean().optional().default(false).describe("true para previsualizar creaciones, duplicados, contradicciones y rechazos sin escribir en disco."),
+        source_assistant: z.string().max(32).optional().describe("Asistente de origen de los recuerdos (ej. 'chatgpt', 'gemini', 'claude')."),
+        semantic_threshold: z.number().min(0.4).max(0.99).optional().default(0.72).describe("Umbral de similitud léxica para deduplicación semántica (por defecto 0.72)."),
+        items: z
+          .array(
+            z.object({
+              id: z.string().max(120).optional(),
+              slug: z.string().max(120).optional(),
+              category: z.string().min(1).max(64),
+              title: z.string().max(160).optional(),
+              summary: z.string().max(260).optional(),
+              content: z.string().max(20000),
+              evidence_quote: z.string().max(1000).optional(),
+              occurred_at: z.string().max(40).optional(),
+              source_assistant: z.string().max(32).optional(),
+              source: z.string().max(240).optional(),
+              claim_kind: claimKindEnum.optional(),
+              evidence: evidenceEnum.optional(),
+              status: z.enum(["active", "superseded", "contradicted", "historical", "archived"]).optional(),
+              sensitivity: sensitivityEnum.optional(),
+              links: z.array(z.string().max(120)).optional(),
+              contradicts: z.array(z.string().max(120)).optional(),
+              supersedes: z.string().max(120).optional(),
+            }),
+          )
+          .min(1)
+          .max(100)
+          .describe("Lote de unidades de conocimiento personal en formato isypc.v1."),
+      },
+    },
+    runTraced("memory_import", (i) => memoryImport(i, opts)),
+  );
+
+  server.registerTool(
+    "memory_export",
+    {
+      description:
+        "Exporta el contexto personal del usuario (`personal:<user>`) en formato abierto y portable `isypc.v1` con manifest SHA-256, respetando categorías excluidas y nivel máximo de sensibilidad de la política.",
+      inputSchema: {
+        user: z.string().max(32).optional().describe("ID de usuario a exportar."),
+        agent: z.string().max(32).optional().describe("Agente solicitante."),
+        categories: z.array(z.string().max(64)).optional().describe("Filtrar solo a estas categorías."),
+        max_sensitivity: sensitivityEnum.optional().describe("Tope de sensibilidad solicitado (nunca supera el de la política del operador)."),
+      },
+    },
+    runTraced("memory_export", (i) => memoryExport(i, opts)),
   );
 }

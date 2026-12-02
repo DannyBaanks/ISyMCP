@@ -21,13 +21,17 @@ import {
   normalizeAnchorId,
   normalizeProject,
   normalizeSlug,
+  normalizeUserId,
   readMemoryAudit,
   readMemoryPolicy,
   realUserHome,
+  sensitivityRank,
   type EvidenceLevel,
   type MemoryPolicy,
   type MemorySpace,
   type MemorySpaceQuery,
+  type PersonalAccessContext,
+  type SensitivityLevel,
 } from "./policy";
 
 export interface IsymemRunResult {
@@ -42,6 +46,8 @@ export interface MemoryServiceOptions {
   env?: Record<string, string | undefined>;
   /** Identidad fijada por el transporte/servidor (evita suplantación vía argumento del modelo). */
   pinnedAgent?: string;
+  /** Usuario fijado por el transporte/servidor para aislamiento de personal:<user_id>. */
+  pinnedUser?: string;
 }
 
 const VALID_MEMORY_TYPES = new Set(["project", "feedback", "user", "reference"]);
@@ -183,9 +189,58 @@ export function listKnownAgentSpaces(
   return out;
 }
 
+/** Directorio base donde viven los bancos de contexto personal por usuario (`personal:<user_id>`). */
+export function resolvePersonalBaseDir(
+  env: Record<string, string | undefined>,
+  policy: MemoryPolicy,
+): string {
+  if (env.ISYMEM_PERSONAL_DIR?.trim()) return resolve(env.ISYMEM_PERSONAL_DIR.trim());
+  if (policy.personal_dir?.trim()) return resolve(policy.personal_dir.trim());
+  const xdgData = env.XDG_DATA_HOME?.trim() || join(realUserHome(env), ".local", "share");
+  return join(xdgData, "isymem", "personal");
+}
+
+export function resolvePersonalBankPaths(
+  user: string,
+  env: Record<string, string | undefined>,
+  policy: MemoryPolicy,
+): { rootDir: string; bankDir: string; stateDir: string; importsDir: string; exportsDir: string } {
+  const safeUser = normalizeUserId(user, policy.default_user);
+  const base = resolvePersonalBaseDir(env, policy);
+  const rootDir = join(base, safeUser);
+  return {
+    rootDir,
+    bankDir: join(rootDir, "bank"),
+    stateDir: join(rootDir, "state"),
+    importsDir: join(rootDir, "imports"),
+    exportsDir: join(rootDir, "exports"),
+  };
+}
+
+export function listKnownPersonalSpaces(
+  env: Record<string, string | undefined>,
+  policy: MemoryPolicy,
+): Array<{ user: string; notes: number; initialized: boolean }> {
+  const base = resolvePersonalBaseDir(env, policy);
+  if (!existsSync(base)) return [];
+  const out: Array<{ user: string; notes: number; initialized: boolean }> = [];
+  for (const name of readdirSync(base).sort()) {
+    try {
+      const safe = normalizeUserId(name);
+      const bankDir = join(base, safe, "bank");
+      if (!existsSync(bankDir)) continue;
+      const notes = readdirSync(bankDir).filter((f) => f.endsWith(".md") && f !== "MEMORY.md" && !f.startsWith("hub-")).length;
+      out.push({ user: safe, notes, initialized: true });
+    } catch {
+      /* ignorar entradas con nombres no válidos */
+    }
+  }
+  return out;
+}
+
 function runIsymem(
   argv: string[],
-  target: { space: MemorySpace; agent: string; author?: string; createIfMissing?: boolean },
+  target: { space: MemorySpace; agent: string; user?: string; author?: string; createIfMissing?: boolean; stdin?: string },
   env: Record<string, string | undefined>,
   policy: MemoryPolicy,
 ): IsymemRunResult {
@@ -207,6 +262,7 @@ function runIsymem(
     "ISYMEM_STATE_DIR",
     "ISYMEM_CONFIG_DIR",
     "ISYMEM_AGENTS_DIR",
+    "ISYMEM_PERSONAL_DIR",
     "ISYMEM_USER",
     "PYTHONUTF8",
   ]);
@@ -229,6 +285,23 @@ function runIsymem(
     baseEnv.ISYMEM_DIR = paths.bankDir;
     baseEnv.ISYMEM_STATE_DIR = paths.stateDir;
     bankLabel = paths.bankDir;
+  } else if (target.space === "personal") {
+    const personalBase = resolvePersonalBaseDir(env, policy);
+    const paths = resolvePersonalBankPaths(target.user ?? policy.default_user, env, policy);
+    if (!existsSync(paths.bankDir) && argv[0] !== "personal") {
+      if (!target.createIfMissing) {
+        return { ok: true, exit_code: 0, stdout: "", stderr: "", bank_dir: paths.bankDir };
+      }
+      mkdirSync(paths.bankDir, { recursive: true, mode: 0o700 });
+      mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+      mkdirSync(paths.importsDir, { recursive: true, mode: 0o700 });
+      mkdirSync(paths.exportsDir, { recursive: true, mode: 0o700 });
+    }
+    baseEnv.ISYMEM_PERSONAL_DIR = personalBase;
+    baseEnv.ISYMEM_DIR = paths.bankDir;
+    baseEnv.ISYMEM_STATE_DIR = paths.stateDir;
+    baseEnv.ISYMEM_USER = normalizeUserId(target.user, policy.default_user);
+    bankLabel = paths.bankDir;
   } else {
     const shared = resolveSharedBankEnv(env, policy);
     Object.assign(baseEnv, shared.env);
@@ -241,9 +314,10 @@ function runIsymem(
   const python = env.ISYMEM_PYTHON?.trim() || "python3";
   const proc = spawnSync(python, [bin, ...argv], {
     env: baseEnv,
+    input: target.stdin,
     encoding: "utf8",
-    timeout: 15_000,
-    maxBuffer: 4 * 1024 * 1024,
+    timeout: 30_000,
+    maxBuffer: 8 * 1024 * 1024,
   });
 
   if (proc.error) {
@@ -292,7 +366,7 @@ function parseShowMetadata(stdout: string): Record<string, string> {
   const fmMatch = stdout.match(/^---\n([\s\S]*?)\n---/m);
   if (fmMatch) {
     for (const line of fmMatch[1]!.split("\n")) {
-      const kv = line.match(/^\s*(name|description|type|project|author|modified):\s*(.+?)\s*$/);
+      const kv = line.match(/^\s*(name|description|type|project|category|author|source_assistant|claim_kind|evidence|status|sensitivity|occurred_at|imported_at|modified|isypc_id|provenance_count):\s*(.+?)\s*$/);
       if (kv) {
         meta[kv[1]!] = kv[2]!.replace(/^["']|["']$/g, "");
       }
@@ -377,10 +451,44 @@ function validateEvidenceBacking(
   return null;
 }
 
+function resolvePinnedUser(
+  opts: MemoryServiceOptions | undefined,
+  env: Record<string, string | undefined>,
+  policy: MemoryPolicy,
+): string | undefined {
+  if (opts?.pinnedUser?.trim()) {
+    const raw = opts.pinnedUser.trim().toLowerCase();
+    return raw === "none" ? undefined : normalizeUserId(raw, policy.default_user);
+  }
+  const envPin = env.ISYMCP_MEMORY_PINNED_USER?.trim();
+  if (envPin) {
+    return envPin.toLowerCase() === "none" ? undefined : normalizeUserId(envPin, policy.default_user);
+  }
+  return policy.pinned_user;
+}
+
 function resolveSpacesForQuery(space: MemorySpaceQuery | undefined): MemorySpace[] {
   if (space === "shared") return ["shared"];
   if (space === "agent") return ["agent"];
-  return ["shared", "agent"];
+  if (space === "personal") return ["personal"];
+  return ["shared", "agent", "personal"];
+}
+
+function spaceKey(space: MemorySpace, agent: string, user: string): string {
+  if (space === "shared") return "shared";
+  if (space === "agent") return `agent:${agent}`;
+  return `personal:${user}`;
+}
+
+function isPersonalNoteAllowed(
+  metadata: Record<string, string>,
+  policy: MemoryPolicy,
+): boolean {
+  const cat = (metadata.category || metadata.project || "").trim().toLowerCase();
+  if (cat && policy.personal_excluded_categories?.includes(cat)) return false;
+  const sens = (metadata.sensitivity || "normal").trim().toLowerCase();
+  if (sensitivityRank(sens) > sensitivityRank(policy.personal_max_sensitivity)) return false;
+  return true;
 }
 
 function assertReadAccess(
@@ -390,11 +498,12 @@ function assertReadAccess(
   auditExtra: Record<string, unknown>,
   env: Record<string, string | undefined>,
   pinnedAgent?: string,
+  personalCtx?: PersonalAccessContext,
 ): { allowed: MemorySpace[]; deniedError?: string } {
   const allowed: MemorySpace[] = [];
   const deniedMessages: string[] = [];
   for (const s of spaces) {
-    const decision = checkMemoryAccess("read", s, agent, env, pinnedAgent);
+    const decision = checkMemoryAccess("read", s, agent, env, pinnedAgent, s === "personal" ? personalCtx : undefined);
     if (decision.ok) {
       allowed.push(s);
     } else {
@@ -411,15 +520,17 @@ function assertReadAccess(
 // ─── 1. memory_projects ──────────────────────────────────────────────────────
 
 export function memoryProjects(
-  input: { space?: MemorySpaceQuery; agent?: string } = {},
+  input: { space?: MemorySpaceQuery; agent?: string; user?: string } = {},
   opts?: MemoryServiceOptions,
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_projects", {}, env, pinned);
+  const access = assertReadAccess(requested, agent, "memory_projects", { user }, env, pinned, { user, pinnedUser });
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -428,31 +539,50 @@ export function memoryProjects(
   let totalProjects = 0;
 
   for (const space of access.allowed) {
+    const key = spaceKey(space, agent, user);
     if (space === "agent") {
       const paths = resolveAgentBankPaths(agent, env, policy);
       if (!existsSync(paths.bankDir)) {
-        spacesOut[`agent:${agent}`] = { space: "agent", agent, initialized: false, projects: [], raw: "" };
+        spacesOut[key] = { space: "agent", agent, initialized: false, projects: [], raw: "" };
+        continue;
+      }
+    } else if (space === "personal") {
+      const paths = resolvePersonalBankPaths(user, env, policy);
+      if (!existsSync(paths.bankDir)) {
+        spacesOut[key] = { space: "personal", user, initialized: false, projects: [], raw: "" };
         continue;
       }
     }
-    const r = runIsymem(["projects"], { space, agent }, env, policy);
-    const key = space === "shared" ? "shared" : `agent:${agent}`;
+    const r = runIsymem(["projects"], { space, agent, user }, env, policy);
     if (!r.ok) {
-      spacesOut[key] = { space, ...(space === "agent" ? { agent } : {}), ok: false, error: r.stderr || r.stdout };
+      spacesOut[key] = {
+        space,
+        ...(space === "agent" ? { agent } : {}),
+        ...(space === "personal" ? { user } : {}),
+        ok: false,
+        error: r.stderr || r.stdout,
+      };
       continue;
     }
-    const projects = parseProjectsOutput(r.stdout);
+    let projects = parseProjectsOutput(r.stdout);
+    if (space === "personal" && policy.personal_excluded_categories?.length) {
+      const excl = new Set(policy.personal_excluded_categories);
+      projects = projects.filter((p) => !excl.has(p.project));
+    }
     totalProjects += projects.length;
     spacesOut[key] = {
       space,
       ...(space === "agent" ? { agent } : {}),
+      ...(space === "personal" ? { user } : {}),
       projects,
-      raw: r.stdout,
+      raw: space === "personal" && policy.personal_excluded_categories?.length
+        ? projects.map((p) => `  ${p.project} ${p.memories} mem todo ${p.todo} fail ${p.fail} ${p.summary}`).join("\n")
+        : r.stdout,
     };
   }
 
   appendMemoryAudit(
-    { tool: "memory_projects", op: "read", decision: "allow", agent, space: input.space ?? "all", hits: totalProjects, ok: true },
+    { tool: "memory_projects", op: "read", decision: "allow", agent, user, space: input.space ?? "all", hits: totalProjects, ok: true },
     env,
   );
 
@@ -460,8 +590,10 @@ export function memoryProjects(
     ok: true,
     level: "L0/L1",
     agent,
+    user,
     spaces: spacesOut,
     agent_spaces: listKnownAgentSpaces(env, policy),
+    personal_spaces: listKnownPersonalSpaces(env, policy),
     trust_notice: MEMORY_TRUST_NOTICE,
   };
 }
@@ -474,6 +606,7 @@ export function memoryContext(
     kinds?: string[];
     space?: MemorySpaceQuery;
     agent?: string;
+    user?: string;
     include_anchors?: boolean;
   },
   opts?: MemoryServiceOptions,
@@ -481,10 +614,16 @@ export function memoryContext(
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const project = normalizeProject(input.project);
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_context", { project }, env, pinned);
+  const access = assertReadAccess(requested, agent, "memory_context", { project, user }, env, pinned, {
+    user,
+    pinnedUser,
+    category: project,
+  });
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -498,15 +637,21 @@ export function memoryContext(
   let foundAny = false;
 
   for (const space of access.allowed) {
-    const key = space === "shared" ? "shared" : `agent:${agent}`;
+    const key = spaceKey(space, agent, user);
     if (space === "agent") {
       const paths = resolveAgentBankPaths(agent, env, policy);
       if (!existsSync(paths.bankDir)) {
         results[key] = { found: false, initialized: false };
         continue;
       }
+    } else if (space === "personal") {
+      const paths = resolvePersonalBankPaths(user, env, policy);
+      if (!existsSync(paths.bankDir)) {
+        results[key] = { found: false, initialized: false };
+        continue;
+      }
     }
-    const card = runIsymem(["project", project], { space, agent }, env, policy);
+    const card = runIsymem(["project", project], { space, agent, user }, env, policy);
     if (!card.ok) {
       results[key] = { found: false, detail: card.stderr || card.stdout };
       continue;
@@ -514,20 +659,21 @@ export function memoryContext(
     foundAny = true;
     let anchorsText: string | undefined;
     if (kindFlags.length > 0) {
-      const anchors = runIsymem(["project", project, ...kindFlags], { space, agent }, env, policy);
+      const anchors = runIsymem(["project", project, ...kindFlags], { space, agent, user }, env, policy);
       anchorsText = anchors.stdout || undefined;
     }
     results[key] = {
       found: true,
       space,
       ...(space === "agent" ? { agent } : {}),
+      ...(space === "personal" ? { user } : {}),
       card: card.stdout,
       ...(anchorsText ? { anchors: anchorsText, anchor_kinds: kinds } : {}),
     };
   }
 
   appendMemoryAudit(
-    { tool: "memory_context", op: "read", decision: "allow", agent, space: input.space ?? "all", project, ok: foundAny },
+    { tool: "memory_context", op: "read", decision: "allow", agent, user, space: input.space ?? "all", project, ok: foundAny },
     env,
   );
 
@@ -536,6 +682,7 @@ export function memoryContext(
     level: kindFlags.length > 0 ? "L1+L2" : "L1",
     project,
     agent,
+    user,
     spaces: results,
     ...(!foundAny ? { error: `Proyecto '${project}' no encontrado en los espacios consultados (${access.allowed.join(", ")}).` } : {}),
     trust_notice: MEMORY_TRUST_NOTICE,
@@ -583,6 +730,7 @@ export function memoryRecall(
     show?: boolean;
     space?: MemorySpaceQuery;
     agent?: string;
+    user?: string;
     literal_fallback?: boolean;
   },
   opts?: MemoryServiceOptions,
@@ -590,13 +738,15 @@ export function memoryRecall(
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const query = String(input.query ?? "").trim();
   if (!query) return { ok: false, error: "query requerida para memory_recall" };
 
   const limit = Math.max(1, Math.min(20, Math.trunc(input.limit ?? 6)));
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_recall", { query }, env, pinned);
+  const access = assertReadAccess(requested, agent, "memory_recall", { query, user }, env, pinned, { user, pinnedUser });
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
@@ -605,28 +755,69 @@ export function memoryRecall(
   let totalHits = 0;
 
   for (const space of access.allowed) {
-    const key = space === "shared" ? "shared" : `agent:${agent}`;
+    const key = spaceKey(space, agent, user);
     if (space === "agent") {
       const paths = resolveAgentBankPaths(agent, env, policy);
       if (!existsSync(paths.bankDir)) {
         spacesOut[key] = { space, agent, initialized: false, hits: 0, items: [], output: "" };
         continue;
       }
+    } else if (space === "personal") {
+      const paths = resolvePersonalBankPaths(user, env, policy);
+      if (!existsSync(paths.bankDir)) {
+        spacesOut[key] = { space, user, initialized: false, hits: 0, items: [], output: "" };
+        continue;
+      }
     }
     const argv = ["recall", query, "--limit", String(limit)];
     if (input.show) argv.push("--show");
-    const r = runIsymem(argv, { space, agent }, env, policy);
+    const r = runIsymem(argv, { space, agent, user }, env, policy);
     const parsed = r.ok ? parseRecallOutput(r.stdout) : { items: [], anchorLines: [] };
-    let hits = parsed.items.length + parsed.anchorLines.length;
+    let items = parsed.items;
     let output = r.stdout;
     let mode: "recall" | "search_fallback" = "recall";
 
+    // Filtrado server-side de privacidad para espacio personal:<user_id>
+    if (space === "personal" && items.length > 0) {
+      const bankDir = resolvePersonalBankPaths(user, env, policy).bankDir;
+      const filteredItems: RecallHitItem[] = [];
+      for (const it of items) {
+        const notePath = join(bankDir, `${it.slug}.md`);
+        if (existsSync(notePath)) {
+          const meta = parseShowMetadata(readFileSync(notePath, "utf8"));
+          if (!isPersonalNoteAllowed(meta, policy)) continue;
+        } else if (policy.personal_excluded_categories?.includes(it.project.toLowerCase())) {
+          continue;
+        }
+        filteredItems.push(it);
+      }
+      if (filteredItems.length !== items.length) {
+        items = filteredItems;
+        output = filteredItems.map((it) => `  ${it.score} ${it.slug} [${it.type}, ${it.project}, ${it.age}] ${it.summary}`).join("\n");
+      }
+    }
+
+    let hits = items.length + parsed.anchorLines.length;
+
     if (hits === 0 && input.literal_fallback !== false) {
-      const sr = runIsymem(["search", query], { space, agent }, env, policy);
+      const sr = runIsymem(["search", query], { space, agent, user }, env, policy);
       if (sr.ok && sr.stdout.trim()) {
-        output = sr.stdout;
-        hits = sr.stdout.split("\n").filter((l) => l.includes(":")).length;
-        mode = "search_fallback";
+        if (space === "personal") {
+          const bankDir = resolvePersonalBankPaths(user, env, policy).bankDir;
+          const allowedLines = sr.stdout.split("\n").filter((line) => {
+            const fileMatch = line.match(/^([^:\s]+\.md):/);
+            if (!fileMatch) return true;
+            const notePath = join(bankDir, fileMatch[1]!);
+            if (!existsSync(notePath)) return true;
+            return isPersonalNoteAllowed(parseShowMetadata(readFileSync(notePath, "utf8")), policy);
+          });
+          output = allowedLines.join("\n").trim();
+          hits = allowedLines.filter((l) => l.includes(":")).length;
+        } else {
+          output = sr.stdout;
+          hits = sr.stdout.split("\n").filter((l) => l.includes(":")).length;
+        }
+        if (hits > 0) mode = "search_fallback";
       }
     }
 
@@ -634,16 +825,17 @@ export function memoryRecall(
     spacesOut[key] = {
       space,
       ...(space === "agent" ? { agent } : {}),
+      ...(space === "personal" ? { user } : {}),
       mode,
       hits,
-      items: parsed.items,
+      items,
       ...(parsed.anchorLines.length > 0 ? { anchor_lines: parsed.anchorLines } : {}),
       output,
     };
   }
 
   appendMemoryAudit(
-    { tool: "memory_recall", op: "read", decision: "allow", agent, space: input.space ?? "all", query, hits: totalHits, ok: true },
+    { tool: "memory_recall", op: "read", decision: "allow", agent, user, space: input.space ?? "all", query, hits: totalHits, ok: true },
     env,
   );
 
@@ -652,6 +844,7 @@ export function memoryRecall(
     level: input.show ? "L3" : "L1/L2",
     query,
     agent,
+    user,
     total_hits: totalHits,
     spaces: spacesOut,
     trust_notice: MEMORY_TRUST_NOTICE,
@@ -661,40 +854,62 @@ export function memoryRecall(
 // ─── 4. memory_show ──────────────────────────────────────────────────────────
 
 export function memoryShow(
-  input: { slug: string; space?: MemorySpaceQuery; agent?: string; include_links?: boolean },
+  input: { slug: string; space?: MemorySpaceQuery; agent?: string; user?: string; include_links?: boolean },
   opts?: MemoryServiceOptions,
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const rawSlug = String(input.slug ?? "").trim();
   const slug = /^(memory|memory\.md|index)$/i.test(rawSlug) ? "MEMORY" : normalizeSlug(rawSlug);
 
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_show", { slug }, env, pinned);
+  const access = assertReadAccess(requested, agent, "memory_show", { slug, user }, env, pinned, { user, pinnedUser });
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
 
-  // En space='all', buscar primero en agent y luego en shared (o devolver ambos si existen).
   const order: MemorySpace[] =
-    input.space === "shared" ? ["shared"] : input.space === "agent" ? ["agent"] : access.allowed;
+    input.space === "shared"
+      ? ["shared"]
+      : input.space === "agent"
+        ? ["agent"]
+        : input.space === "personal"
+          ? ["personal"]
+          : access.allowed;
 
-  const matches: Array<{ space: MemorySpace; agent?: string; metadata: Record<string, string>; content: string }> = [];
+  const matches: Array<{ space: MemorySpace; agent?: string; user?: string; metadata: Record<string, string>; content: string }> = [];
+  let blockedByPrivacy = false;
+
   for (const space of order) {
     if (space === "agent") {
       const paths = resolveAgentBankPaths(agent, env, policy);
       if (!existsSync(paths.bankDir)) continue;
+    } else if (space === "personal") {
+      const paths = resolvePersonalBankPaths(user, env, policy);
+      if (!existsSync(paths.bankDir)) continue;
     }
     const argv = ["show", slug];
     if (input.include_links === false) argv.push("--no-links");
-    const r = runIsymem(argv, { space, agent }, env, policy);
+    const r = runIsymem(argv, { space, agent, user }, env, policy);
     if (r.ok && r.stdout) {
+      const metadata = parseShowMetadata(r.stdout);
+      if (space === "personal" && slug !== "MEMORY" && !isPersonalNoteAllowed(metadata, policy)) {
+        blockedByPrivacy = true;
+        appendMemoryAudit(
+          { tool: "memory_show", op: "read", decision: "deny", agent, user, space: "personal", slug, reason: "personal_privacy_filtered" },
+          env,
+        );
+        continue;
+      }
       matches.push({
         space,
         ...(space === "agent" ? { agent } : {}),
-        metadata: parseShowMetadata(r.stdout),
+        ...(space === "personal" ? { user } : {}),
+        metadata,
         content: r.stdout,
       });
     }
@@ -706,6 +921,7 @@ export function memoryShow(
       op: "read",
       decision: "allow",
       agent,
+      user,
       space: input.space ?? "all",
       slug,
       hits: matches.length,
@@ -719,7 +935,10 @@ export function memoryShow(
       ok: false,
       slug,
       agent,
-      error: `Recuerdo '${slug}' no encontrado en ${order.join(", ")}.`,
+      user,
+      error: blockedByPrivacy
+        ? `DENIED: el recuerdo '${slug}' está restringido por categoría excluida o nivel de sensibilidad en personal:${user}.`
+        : `Recuerdo '${slug}' no encontrado en ${order.join(", ")}.`,
       trust_notice: MEMORY_TRUST_NOTICE,
     };
   }
@@ -729,6 +948,7 @@ export function memoryShow(
     level: "L3",
     slug,
     agent,
+    user,
     matches,
     trust_notice: MEMORY_TRUST_NOTICE,
   };
@@ -739,6 +959,7 @@ export function memoryShow(
 export interface MemoryAddInput {
   space?: MemorySpace;
   agent?: string;
+  user?: string;
   author?: string;
   project?: string;
   /** Modo ancla (1 línea en ledger): fail | todo | rule | state | idea */
@@ -759,23 +980,73 @@ export interface MemoryAddInput {
   source?: string;
   revision?: string;
   verified_by?: string;
+  /** Metadatos específicos de contexto personal (space='personal') */
+  occurred_at?: string;
+  claim_kind?: "user_statement" | "observation" | "inference";
+  sensitivity?: SensitivityLevel;
+  evidence_quote?: string;
 }
 
 export function memoryAdd(input: MemoryAddInput, opts?: MemoryServiceOptions): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
-  const space: MemorySpace = input.space === "shared" ? "shared" : "agent";
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
+  const space: MemorySpace = input.space === "shared" ? "shared" : input.space === "personal" ? "personal" : "agent";
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const author = pinned ? pinned : normalizeAgentId(input.author, agent);
 
-  const decision = checkMemoryAccess("write", space, agent, env, pinned);
+  const decision = checkMemoryAccess(
+    "write",
+    space,
+    agent,
+    env,
+    pinned,
+    space === "personal"
+      ? { user, pinnedUser, category: input.project, sensitivity: input.sensitivity }
+      : undefined,
+  );
   if (!decision.ok) {
     appendMemoryAudit(
-      { tool: "memory_add", op: "write", decision: "deny", agent, space, project: input.project, slug: input.slug, reason: decision.reason },
+      { tool: "memory_add", op: "write", decision: "deny", agent, ...(space === "personal" ? { user } : {}), space, project: input.project, slug: input.slug, reason: decision.reason },
       env,
     );
     return { ok: false, error: decision.message };
+  }
+
+  // En space='personal' en modo nota, delegar a isypc (import de 1 unidad) para preservar taxonomía, procedencia y deduplicación
+  if (space === "personal" && !input.kind) {
+    const category = input.project?.trim() ? normalizeProject(input.project) : "identity";
+    const catCheck = checkMemoryAccess("write", "personal", agent, env, pinned, {
+      user,
+      pinnedUser,
+      category,
+      sensitivity: input.sensitivity,
+    });
+    if (!catCheck.ok) {
+      appendMemoryAudit(
+        { tool: "memory_add", op: "write", decision: "deny", agent, user, space, project: category, slug: input.slug, reason: catCheck.reason },
+        env,
+      );
+      return { ok: false, error: catCheck.message };
+    }
+    const item = {
+      ...(input.slug?.trim() ? { slug: normalizeSlug(input.slug) } : {}),
+      category,
+      title: String(input.name ?? input.slug ?? "").trim(),
+      summary: String(input.desc ?? "").trim(),
+      content: String(input.body ?? input.text ?? input.desc ?? "").trim(),
+      evidence_quote: input.evidence_quote ?? "",
+      occurred_at: input.occurred_at ?? "",
+      source_assistant: author,
+      source: input.source ?? `mcp:memory_add:${author}`,
+      claim_kind: input.claim_kind ?? "user_statement",
+      evidence: normalizeEvidence(input.evidence) ?? "observed",
+      sensitivity: input.sensitivity ?? "normal",
+    };
+    const res = memoryImport({ user, agent, items: [item], source_assistant: author }, opts);
+    return { ...res, mode: "personal_note", space: "personal", user, author };
   }
 
   const evidence = normalizeEvidence(input.evidence) ?? (space === "agent" ? "hypothesis" : "observed");
@@ -808,7 +1079,7 @@ export function memoryAdd(input: MemoryAddInput, opts?: MemoryServiceOptions): R
     const argv = ["add", project, `--${input.kind}`, fullText, "--author", author];
     if (input.link?.trim()) argv.push("--link", normalizeSlug(input.link));
 
-    const r = runIsymem(argv, { space, agent, author, createIfMissing: true }, env, policy);
+    const r = runIsymem(argv, { space, agent, user, author, createIfMissing: true }, env, policy);
     appendMemoryAudit(
       {
         tool: "memory_add",
@@ -907,6 +1178,7 @@ export function memoryAdd(input: MemoryAddInput, opts?: MemoryServiceOptions): R
 export interface MemoryUpdateInput {
   space?: MemorySpace;
   agent?: string;
+  user?: string;
   author?: string;
   mode?: "append" | "replace" | "close" | "promote";
   slug?: string;
@@ -930,9 +1202,23 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const author = pinned ? pinned : normalizeAgentId(input.author, agent);
   const mode = input.mode ?? (input.anchor_id ? "close" : "append");
+
+  // Invariante de privacidad: personal:<user_id> NUNCA se promueve automáticamente al banco shared
+  if (mode === "promote" && input.space === "personal") {
+    appendMemoryAudit(
+      { tool: "memory_update", op: "write", decision: "deny", agent, user, space: "personal", slug: input.slug, reason: "personal_promote_forbidden" },
+      env,
+    );
+    return {
+      ok: false,
+      error: "DENIED: la información del contexto personal (`personal:<user_id>`) nunca se promueve automáticamente al banco compartido (`shared`).",
+    };
+  }
 
   // Caso 1: promover una nota del espacio personal del agente al banco compartido
   if (mode === "promote") {
@@ -996,11 +1282,18 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
     return { ok: true, mode: "promote", from: `agent:${agent}`, to: "shared", slug, project, evidence, output: r.stdout };
   }
 
-  const space: MemorySpace = input.space === "shared" ? "shared" : "agent";
-  const decision = checkMemoryAccess("write", space, agent, env, pinned);
+  const space: MemorySpace = input.space === "shared" ? "shared" : input.space === "personal" ? "personal" : "agent";
+  const decision = checkMemoryAccess(
+    "write",
+    space,
+    agent,
+    env,
+    pinned,
+    space === "personal" ? { user, pinnedUser, category: input.project } : undefined,
+  );
   if (!decision.ok) {
     appendMemoryAudit(
-      { tool: "memory_update", op: "write", decision: "deny", agent, space, slug: input.slug, anchor_id: input.anchor_id, reason: decision.reason },
+      { tool: "memory_update", op: "write", decision: "deny", agent, ...(space === "personal" ? { user } : {}), space, slug: input.slug, anchor_id: input.anchor_id, reason: decision.reason },
       env,
     );
     return { ok: false, error: decision.message };
@@ -1012,13 +1305,13 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
     const argv = ["close", anchorId];
     const note = String(input.note ?? input.body ?? "").trim();
     if (note) argv.push("--note", `${note} (by ${author})`);
-    const r = runIsymem(argv, { space, agent, author }, env, policy);
+    const r = runIsymem(argv, { space, agent, user, author }, env, policy);
     appendMemoryAudit(
-      { tool: "memory_update", op: "write", decision: "allow", agent, space, anchor_id: anchorId, ok: r.ok },
+      { tool: "memory_update", op: "write", decision: "allow", agent, ...(space === "personal" ? { user } : {}), space, anchor_id: anchorId, ok: r.ok },
       env,
     );
     if (!r.ok) return { ok: false, space, anchor_id: anchorId, error: r.stderr || r.stdout };
-    return { ok: true, mode: "close", space, ...(space === "agent" ? { agent } : {}), anchor_id: anchorId, output: r.stdout };
+    return { ok: true, mode: "close", space, ...(space === "agent" ? { agent } : {}), ...(space === "personal" ? { user } : {}), anchor_id: anchorId, output: r.stdout };
   }
 
   // Caso 3: actualizar / anexar / reemplazar una nota existente (`isymem save <slug> [--replace]`)
@@ -1061,13 +1354,14 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
   if (input.how?.trim()) argv.push("--how", input.how.trim());
   if (mode === "replace") argv.push("--replace");
 
-  const r = runIsymem(argv, { space, agent, author, createIfMissing: true }, env, policy);
+  const r = runIsymem(argv, { space, agent, user, author, createIfMissing: true }, env, policy);
   appendMemoryAudit(
     {
       tool: "memory_update",
       op: "write",
       decision: "allow",
       agent,
+      ...(space === "personal" ? { user } : {}),
       space,
       slug,
       evidence,
@@ -1084,6 +1378,7 @@ export function memoryUpdate(input: MemoryUpdateInput, opts?: MemoryServiceOptio
     mode,
     space,
     ...(space === "agent" ? { agent } : {}),
+    ...(space === "personal" ? { user } : {}),
     author,
     slug,
     ...(evidence ? { evidence } : {}),
@@ -1099,6 +1394,7 @@ export function memoryHistory(
     project?: string;
     space?: MemorySpaceQuery;
     agent?: string;
+    user?: string;
     include_audit?: boolean;
     audit_limit?: number;
   } = {},
@@ -1107,35 +1403,48 @@ export function memoryHistory(
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const slug = input.slug?.trim() ? normalizeSlug(input.slug) : undefined;
   const project = input.project?.trim() ? normalizeProject(input.project) : undefined;
   const requested = resolveSpacesForQuery(input.space ?? "all");
-  const access = assertReadAccess(requested, agent, "memory_history", { slug, project }, env, pinned);
+  const access = assertReadAccess(requested, agent, "memory_history", { slug, project, user }, env, pinned, {
+    user,
+    pinnedUser,
+    category: project,
+  });
   if (access.deniedError) {
     return { ok: false, error: access.deniedError };
   }
 
   const spacesOut: Record<string, unknown> = {};
   for (const space of access.allowed) {
-    const key = space === "shared" ? "shared" : `agent:${agent}`;
+    const key = spaceKey(space, agent, user);
     if (space === "agent") {
       const paths = resolveAgentBankPaths(agent, env, policy);
       if (!existsSync(paths.rootDir)) {
         spacesOut[key] = { space, agent, initialized: false, snapshots: "" };
         continue;
       }
+    } else if (space === "personal") {
+      const paths = resolvePersonalBankPaths(user, env, policy);
+      if (!existsSync(paths.rootDir)) {
+        spacesOut[key] = { space, user, initialized: false, snapshots: "" };
+        continue;
+      }
     }
     const histArgv = slug ? ["history", slug] : ["history"];
-    const hist = runIsymem(histArgv, { space, agent }, env, policy);
+    const hist = runIsymem(histArgv, { space, agent, user }, env, policy);
     let projectTimeline: string | undefined;
     if (project) {
-      const anchors = runIsymem(["project", project, "--all"], { space, agent }, env, policy);
+      const anchors = runIsymem(["project", project, "--all"], { space, agent, user }, env, policy);
       if (anchors.ok && anchors.stdout) projectTimeline = anchors.stdout;
     }
     spacesOut[key] = {
       space,
       ...(space === "agent" ? { agent } : {}),
+      ...(space === "personal" ? { user } : {}),
       snapshots: hist.stdout || hist.stderr || "(sin historial)",
       ...(projectTimeline ? { project_timeline: projectTimeline } : {}),
     };
@@ -1152,13 +1461,14 @@ export function memoryHistory(
   }
 
   appendMemoryAudit(
-    { tool: "memory_history", op: "read", decision: "allow", agent, space: input.space ?? "all", slug, project, ok: true },
+    { tool: "memory_history", op: "read", decision: "allow", agent, user, space: input.space ?? "all", slug, project, ok: true },
     env,
   );
 
   return {
     ok: true,
     agent,
+    user,
     ...(slug ? { slug } : {}),
     ...(project ? { project } : {}),
     spaces: spacesOut,
@@ -1170,32 +1480,42 @@ export function memoryHistory(
 // ─── 8. memory_forget ────────────────────────────────────────────────────────
 
 export function memoryForget(
-  input: { slug: string; space?: MemorySpace; agent?: string; reason?: string },
+  input: { slug: string; space?: MemorySpace; agent?: string; user?: string; reason?: string },
   opts?: MemoryServiceOptions,
 ): Record<string, unknown> {
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
   const pinned = resolvePinnedAgent(opts, env, policy);
-  const space: MemorySpace = input.space === "shared" ? "shared" : "agent";
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
+  const space: MemorySpace = input.space === "shared" ? "shared" : input.space === "personal" ? "personal" : "agent";
   const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
   const slug = normalizeSlug(input.slug);
 
-  const decision = checkMemoryAccess("archive", space, agent, env, pinned);
+  const decision = checkMemoryAccess(
+    "archive",
+    space,
+    agent,
+    env,
+    pinned,
+    space === "personal" ? { user, pinnedUser } : undefined,
+  );
   if (!decision.ok) {
     appendMemoryAudit(
-      { tool: "memory_forget", op: "archive", decision: "deny", agent, space, slug, reason: decision.reason },
+      { tool: "memory_forget", op: "archive", decision: "deny", agent, ...(space === "personal" ? { user } : {}), space, slug, reason: decision.reason },
       env,
     );
     return { ok: false, error: decision.message };
   }
 
-  const r = runIsymem(["archive", slug], { space, agent }, env, policy);
+  const r = runIsymem(["archive", slug], { space, agent, user }, env, policy);
   appendMemoryAudit(
     {
       tool: "memory_forget",
       op: "archive",
       decision: "allow",
       agent,
+      ...(space === "personal" ? { user } : {}),
       space,
       slug,
       ...(input.reason ? { reason: input.reason } : {}),
@@ -1212,7 +1532,202 @@ export function memoryForget(
     action: "archived_non_destructive",
     space,
     ...(space === "agent" ? { agent } : {}),
+    ...(space === "personal" ? { user } : {}),
     slug,
     output: r.stdout,
+  };
+}
+
+// ─── 9. memory_import (ISyPC batch / incremental import) ─────────────────────
+
+export interface MemoryImportInput {
+  user?: string;
+  agent?: string;
+  items: Array<Record<string, unknown>>;
+  batch_id?: string;
+  dry_run?: boolean;
+  source_assistant?: string;
+  semantic_threshold?: number;
+}
+
+export function memoryImport(
+  input: MemoryImportInput,
+  opts?: MemoryServiceOptions,
+): Record<string, unknown> {
+  const env = envOf(opts);
+  const policy = readMemoryPolicy(env);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
+  const actor = pinned ?? agent;
+
+  const decision = checkMemoryAccess("write", "personal", agent, env, pinned, { user, pinnedUser });
+  if (!decision.ok) {
+    appendMemoryAudit(
+      { tool: "memory_import", op: "write", decision: "deny", agent: actor, user, space: "personal", reason: decision.reason },
+      env,
+    );
+    return { ok: false, error: decision.message };
+  }
+
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    return { ok: false, error: "items debe ser un array no vacío de unidades ISyPC." };
+  }
+
+  const sourceAssistant = pinned ? pinned : normalizeAgentId(input.source_assistant, actor);
+  const argv = [
+    "personal",
+    "import",
+    "--user",
+    user,
+    "--stdin",
+    "--source-assistant",
+    sourceAssistant,
+    "--max-sensitivity",
+    policy.personal_max_sensitivity,
+    "--json",
+  ];
+  if (input.batch_id?.trim()) argv.push("--batch-id", input.batch_id.trim());
+  if (input.dry_run) argv.push("--dry-run");
+  if (typeof input.semantic_threshold === "number" && Number.isFinite(input.semantic_threshold)) {
+    argv.push("--semantic-threshold", String(input.semantic_threshold));
+  }
+  if (policy.personal_excluded_categories?.length) {
+    argv.push("--exclude-categories", policy.personal_excluded_categories.join(","));
+  }
+
+  const stdinPayload = JSON.stringify({ schema: "isypc.v1", user_id: user, source_assistant: sourceAssistant, items: input.items });
+  const r = runIsymem(
+    argv,
+    { space: "personal", agent: actor, user, author: sourceAssistant, createIfMissing: !input.dry_run, stdin: stdinPayload },
+    env,
+    policy,
+  );
+
+  let parsed: Record<string, unknown> | null = null;
+  if (r.stdout) {
+    try {
+      parsed = JSON.parse(r.stdout) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const counts = (parsed?.counts as Record<string, number> | undefined) ?? {};
+  appendMemoryAudit(
+    {
+      tool: "memory_import",
+      op: "write",
+      decision: "allow",
+      agent: actor,
+      user,
+      space: "personal",
+      hits: counts.created ?? 0,
+      ok: r.ok && parsed?.ok !== false,
+      ...(input.dry_run ? { reason: "dry_run" } : {}),
+      ...(!r.ok ? { error: r.stderr || r.stdout } : {}),
+    },
+    env,
+  );
+
+  if (!r.ok || !parsed) {
+    return { ok: false, space: "personal", user, error: r.stderr || r.stdout || `isymem personal import exit ${r.exit_code}` };
+  }
+
+  return {
+    ...parsed,
+    space: "personal",
+    agent: actor,
+    trust_notice: MEMORY_TRUST_NOTICE,
+  };
+}
+
+// ─── 10. memory_export (ISyPC portable export) ───────────────────────────────
+
+export interface MemoryExportInput {
+  user?: string;
+  agent?: string;
+  categories?: string[];
+  max_sensitivity?: SensitivityLevel;
+}
+
+export function memoryExport(
+  input: MemoryExportInput = {},
+  opts?: MemoryServiceOptions,
+): Record<string, unknown> {
+  const env = envOf(opts);
+  const policy = readMemoryPolicy(env);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
+  const actor = pinned ?? agent;
+
+  const decision = checkMemoryAccess("read", "personal", agent, env, pinned, { user, pinnedUser });
+  if (!decision.ok) {
+    appendMemoryAudit(
+      { tool: "memory_export", op: "read", decision: "deny", agent: actor, user, space: "personal", reason: decision.reason },
+      env,
+    );
+    return { ok: false, error: decision.message };
+  }
+
+  const effectiveMaxSens =
+    input.max_sensitivity && sensitivityRank(input.max_sensitivity) < sensitivityRank(policy.personal_max_sensitivity)
+      ? input.max_sensitivity
+      : policy.personal_max_sensitivity;
+
+  const argv = [
+    "personal",
+    "export",
+    "--user",
+    user,
+    "--max-sensitivity",
+    effectiveMaxSens,
+    "--agent",
+    actor,
+    "--json",
+  ];
+  if (input.categories?.length) {
+    argv.push("--categories", input.categories.map((c) => normalizeProject(c)).join(","));
+  }
+  if (policy.personal_excluded_categories?.length) {
+    argv.push("--exclude-categories", policy.personal_excluded_categories.join(","));
+  }
+
+  const r = runIsymem(argv, { space: "personal", agent: actor, user, createIfMissing: false }, env, policy);
+  let parsed: Record<string, unknown> | null = null;
+  if (r.stdout) {
+    try {
+      parsed = JSON.parse(r.stdout) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  appendMemoryAudit(
+    {
+      tool: "memory_export",
+      op: "read",
+      decision: "allow",
+      agent: actor,
+      user,
+      space: "personal",
+      hits: typeof parsed?.count === "number" ? parsed.count : 0,
+      ok: r.ok && parsed?.ok !== false,
+    },
+    env,
+  );
+
+  if (!r.ok || !parsed) {
+    return { ok: false, space: "personal", user, error: r.stderr || r.stdout || `isymem personal export exit ${r.exit_code}` };
+  }
+
+  return {
+    ...parsed,
+    space: "personal",
+    agent: actor,
+    trust_notice: MEMORY_TRUST_NOTICE,
   };
 }

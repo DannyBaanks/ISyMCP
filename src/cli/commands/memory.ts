@@ -13,12 +13,20 @@ import {
 } from "../../memory/policy";
 import {
   listKnownAgentSpaces,
+  listKnownPersonalSpaces,
   resolveAgentsBaseDir,
   resolveIsymemBin,
+  resolvePersonalBaseDir,
   resolveSharedBankEnv,
 } from "../../memory/service";
 
-const PERM_MAP: Record<string, keyof Pick<MemoryPolicy, "read_shared" | "read_agent" | "write_agent" | "write_shared" | "forget_shared">> = {
+const PERM_MAP: Record<
+  string,
+  keyof Pick<
+    MemoryPolicy,
+    "read_shared" | "read_agent" | "write_agent" | "write_shared" | "forget_shared" | "read_personal" | "write_personal" | "forget_personal"
+  >
+> = {
   "read-shared": "read_shared",
   read_shared: "read_shared",
   "read-agent": "read_agent",
@@ -29,11 +37,19 @@ const PERM_MAP: Record<string, keyof Pick<MemoryPolicy, "read_shared" | "read_ag
   write_shared: "write_shared",
   "forget-shared": "forget_shared",
   forget_shared: "forget_shared",
+  "read-personal": "read_personal",
+  read_personal: "read_personal",
+  "write-personal": "write_personal",
+  write_personal: "write_personal",
+  "forget-personal": "forget_personal",
+  forget_personal: "forget_personal",
 };
 
 const USAGE = [
   "uso: isymcp memory [status|on|off|readonly|spaces|log [--last N] [--json]]",
-  "     isymcp memory allow|revoke <read-shared|read-agent|write-agent|write-shared|forget-shared>",
+  "     isymcp memory allow|revoke <read-shared|read-agent|write-agent|write-shared|forget-shared|read-personal|write-personal|forget-personal>",
+  "     isymcp memory exclude-category|include-category <category>",
+  "     isymcp memory revoke-agent|allow-agent <agent>",
 ].join("\n");
 
 function printStatus(): void {
@@ -41,6 +57,7 @@ function printStatus(): void {
   const shared = resolveSharedBankEnv(process.env, p);
   const agentsBase = resolveAgentsBaseDir(process.env, p);
   const spaces = listKnownAgentSpaces(process.env, p);
+  const personalSpaces = listKnownPersonalSpaces(process.env, p);
   let bin = "(no encontrado)";
   try {
     bin = resolveIsymemBin(process.env);
@@ -49,15 +66,28 @@ function printStatus(): void {
   }
   const dot = (on: boolean) => (on ? "● ON " : "○ off");
   console.log(`ISyMem × ISyMCP (${policyPath()})`);
-  console.log(`  estado       : ${p.enabled ? "● ENCENDIDO" : "○ APAGADO"} (default_agent=${p.default_agent})`);
+  console.log(`  estado       : ${p.enabled ? "● ENCENDIDO" : "○ APAGADO"} (default_agent=${p.default_agent}, default_user=${p.default_user})`);
   console.log(`  permisos     : read_shared ${dot(p.read_shared)} · read_agent ${dot(p.read_agent)} · write_agent ${dot(p.write_agent)} · write_shared ${dot(p.write_shared)} · forget_shared ${dot(p.forget_shared)}`);
+  console.log(`  personal     : read ${dot(p.read_personal)} · write ${dot(p.write_personal)} · forget ${dot(p.forget_personal)} · max_sens=${p.personal_max_sensitivity}`);
+  if (p.personal_excluded_categories?.length) {
+    console.log(`  cat excluidas: ${p.personal_excluded_categories.join(", ")}`);
+  }
+  if (p.personal_denied_agents?.length) {
+    console.log(`  agentes revoc: ${p.personal_denied_agents.join(", ")}`);
+  }
   console.log(`  isymem bin   : ${bin}`);
   console.log(`  banco shared : ${shared.label}`);
   console.log(`  dir agentes  : ${agentsBase}`);
+  console.log(`  dir personal : ${resolvePersonalBaseDir(process.env, p)}`);
   if (spaces.length === 0) {
-    console.log("  espacios     : (ningún espacio personal inicializado aún)");
+    console.log("  espacios ag  : (ningún espacio de agente inicializado aún)");
   } else {
-    console.log(`  espacios     : ${spaces.map((s) => `${s.agent} (${s.notes} notas)`).join(", ")}`);
+    console.log(`  espacios ag  : ${spaces.map((s) => `${s.agent} (${s.notes} notas)`).join(", ")}`);
+  }
+  if (personalSpaces.length === 0) {
+    console.log("  espacios usr : (ningún contexto personal inicializado aún)");
+  } else {
+    console.log(`  espacios usr : ${personalSpaces.map((s) => `personal:${s.user} (${s.notes} notas)`).join(", ")}`);
   }
   console.log(`  auditoría    : ${memoryAuditLogPath()}`);
 }
@@ -105,9 +135,33 @@ export const memoryModule: CliModule = {
       return;
     }
     if (sub === "readonly") {
-      writeMemoryPolicy({ enabled: true, write_agent: false, write_shared: false, forget_shared: false });
+      writeMemoryPolicy({ enabled: true, write_agent: false, write_shared: false, forget_shared: false, write_personal: false, forget_personal: false });
       appendMemoryAudit({ tool: "cli", op: "write", decision: "operator", reason: "memory_readonly" });
-      console.log("  ✓ ISyMem × ISyMCP en modo SOLO LECTURA (write_agent/write_shared/forget_shared apagados)");
+      console.log("  ✓ ISyMem × ISyMCP en modo SOLO LECTURA (write_agent/write_shared/write_personal/forget_* apagados)");
+      return;
+    }
+    if (sub === "exclude-category" || sub === "include-category") {
+      const cat = rest[0]?.trim().toLowerCase() ?? "";
+      if (!cat) throw new Error(`categoría requerida.\n${USAGE}`);
+      const p = readMemoryPolicy();
+      const set = new Set(p.personal_excluded_categories ?? []);
+      if (sub === "exclude-category") set.add(cat);
+      else set.delete(cat);
+      writeMemoryPolicy({ personal_excluded_categories: [...set].sort() });
+      appendMemoryAudit({ tool: "cli", op: "write", decision: "operator", reason: `${sub}:${cat}` });
+      console.log(`  ✓ personal_excluded_categories = [${[...set].sort().join(", ")}]`);
+      return;
+    }
+    if (sub === "revoke-agent" || sub === "allow-agent") {
+      const ag = rest[0]?.trim().toLowerCase() ?? "";
+      if (!ag) throw new Error(`agent requerido.\n${USAGE}`);
+      const p = readMemoryPolicy();
+      const set = new Set(p.personal_denied_agents ?? []);
+      if (sub === "revoke-agent") set.add(ag);
+      else set.delete(ag);
+      writeMemoryPolicy({ personal_denied_agents: [...set].sort() });
+      appendMemoryAudit({ tool: "cli", op: "write", decision: "operator", reason: `${sub}:${ag}` });
+      console.log(`  ✓ personal_denied_agents = [${[...set].sort().join(", ")}]`);
       return;
     }
     if (sub === "allow" || sub === "revoke") {
