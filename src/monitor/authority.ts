@@ -79,6 +79,21 @@ export class LeaseAuthority {
   }
 
   /**
+   * Firma (HMAC con la clave de propietario) una aprobación de operador ya
+   * decidida por el canal del operador. La firma nunca sale del servidor: solo
+   * protege la fila persistida contra edición sin la clave.
+   */
+  public signOperatorApproval(canonical: string): string {
+    return hmacHex(this.ownerSecret, `operator_approval\n${canonical}`);
+  }
+
+  /** Verifica una firma producida por signOperatorApproval. */
+  public verifyOperatorApproval(canonical: string, signature: string): boolean {
+    if (typeof signature !== "string" || signature.length === 0) return false;
+    return safeEqualHex(this.signOperatorApproval(canonical), signature);
+  }
+
+  /**
    * Verifica y consume (uso único) un owner_grant para el scope requerido.
    */
   public consumeOwnerGrant(grant: unknown, requiredScope: OwnerGrantScope): { owner_id: string } {

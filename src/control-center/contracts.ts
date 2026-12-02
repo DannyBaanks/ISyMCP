@@ -57,7 +57,18 @@ export interface ControlCenterDispatchRequest {
   action: string;
   arguments?: Record<string, unknown>;
   confirmed?: boolean;
+  /** Id de la confirmación aprobada por el operador (`isymcp allow confirm <id>`). */
+  confirmation_id?: string;
+  /** OBSOLETO: un grant enviado por el solicitante se rechaza siempre (DENY). */
   operator_grant?: unknown;
+}
+
+/** Solicitud de aprobación devuelta al solicitante. No autoriza nada por sí misma. */
+export interface OperatorConfirmationChallenge {
+  confirmation_id: string;
+  payload_sha256: string;
+  expires_at: number;
+  approve_command: string;
 }
 
 export interface ControlCenterDispatchResponse {
@@ -67,13 +78,15 @@ export interface ControlCenterDispatchResponse {
   error?: string;
   requires_confirmation?: boolean;
   warning?: string;
-  operator_grant?: unknown;
+  confirmation?: OperatorConfirmationChallenge;
 }
 
 export interface CliExecutionRequest {
   command: string;
   args?: string[];
   confirmed?: boolean;
+  confirmation_id?: string;
+  /** OBSOLETO: se rechaza siempre. */
   operator_grant?: unknown;
   cwd?: string;
   timeoutMs?: number;
@@ -89,7 +102,7 @@ export interface CliExecutionResult {
   duration_ms: number;
   requires_confirmation?: boolean;
   warning?: string;
-  operator_grant?: unknown;
+  confirmation?: OperatorConfirmationChallenge;
   error?: string;
 }
 

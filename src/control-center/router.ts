@@ -67,7 +67,9 @@ export async function handleControlCenterApi(
 
   // 4. Aprobación de tareas en AWAITING_APPROVAL (con verificación de workspace)
   if (path === "/api/control-center/tasks/approve" && req.method === "POST") {
-    const body = (await req.json().catch(() => null)) as { task_id?: unknown; workspace_id?: unknown } | null;
+    const body = (await req.json().catch(() => null)) as
+      | { task_id?: unknown; workspace_id?: unknown; confirmation_id?: unknown; operator_grant?: unknown }
+      | null;
     const taskId = String(body?.task_id || "").trim();
     if (!taskId) {
       return Response.json({ ok: false, error: "task_id es requerido" }, { status: 400, headers: CORS_HEADERS });
@@ -75,11 +77,15 @@ export async function handleControlCenterApi(
     const expectedWorkspaceId = typeof body?.workspace_id === "string" && body.workspace_id.trim()
       ? body.workspace_id.trim()
       : undefined;
-    const result = approveControlCenterTask(taskId, expectedWorkspaceId);
-    return Response.json(result, { status: result.ok ? 200 : 400, headers: CORS_HEADERS });
+    const result = approveControlCenterTask(taskId, expectedWorkspaceId, process.env, {
+      confirmation_id: body?.confirmation_id,
+      operator_grant: body?.operator_grant,
+    });
+    const status = result.requires_confirmation ? 403 : result.ok ? 200 : 400;
+    return Response.json(result, { status, headers: CORS_HEADERS });
   }
 
-  // 5. Despacho seguro de acciones (con protocolo de OperatorGrant)
+  // 5. Despacho seguro de acciones (confirmación del operador por canal separado)
   if (path === "/api/control-center/dispatch" && req.method === "POST") {
     const body = (await req.json().catch(() => null)) as ControlCenterDispatchRequest | null;
     if (!body || !body.action) {
@@ -88,13 +94,13 @@ export async function handleControlCenterApi(
     const result = await dispatchControlCenterAction(
       body.action,
       body.arguments || {},
-      { confirmed: body.confirmed === true, operator_grant: body.operator_grant }
+      { confirmed: body.confirmed === true, confirmation_id: body.confirmation_id, operator_grant: body.operator_grant }
     );
     const status = result.requires_confirmation ? 403 : result.ok ? 200 : 400;
     return Response.json(result, { status, headers: CORS_HEADERS });
   }
 
-  // 6. Ejecución directa e interactiva de comandos CLI de isymcp (con OperatorGrant)
+  // 6. Ejecución directa de comandos CLI de isymcp (confirmación del operador por canal separado)
   if (path === "/api/control-center/cli" && req.method === "POST") {
     const body = (await req.json().catch(() => null)) as CliExecutionRequest | null;
     if (!body || !body.command) {
@@ -105,6 +111,7 @@ export async function handleControlCenterApi(
       body.args || [],
       {
         confirmed: body.confirmed === true,
+        confirmation_id: body.confirmation_id,
         operator_grant: body.operator_grant,
         cwd: body.cwd,
         timeoutMs: body.timeoutMs,

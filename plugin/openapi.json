@@ -106,7 +106,7 @@
     "/api/control-center/tasks/approve": {
       "post": {
         "summary": "Aprobar tarea en espera de confirmación",
-        "description": "Autoriza la ejecución de una tarea en estado AWAITING_APPROVAL tras verificar la identidad y el workspace.",
+        "description": "Pide aprobar una tarea AWAITING_APPROVAL. Sin confirmation_id devuelve 403 con una solicitud; el operador la aprueba en su terminal (isymcp allow confirm <id>) y se reenvía con confirmation_id.",
         "operationId": "approveControlCenterTask",
         "requestBody": {
           "required": true,
@@ -122,7 +122,8 @@
                   "workspace_id": {
                     "type": "string",
                     "description": "Workspace esperado para validar confinamiento"
-                  }
+                  },
+                  "confirmation_id": { "type": "string", "description": "Id de una confirmación aprobada por el operador por canal separado (isymcp allow confirm <id>). Un solo uso, atada al payload exacto." }
                 },
                 "required": ["task_id"]
               }
@@ -343,8 +344,9 @@
         "properties": {
           "command": { "type": "string", "description": "Comando principal de isymcp (ej: 'status', 'health', 'tui list')" },
           "args": { "type": "array", "items": { "type": "string" }, "description": "Argumentos posicionales y flags" },
-          "confirmed": { "type": "boolean", "description": "Indicador de confirmación explícita (requiere operator_grant para mutaciones)" },
-          "operator_grant": { "type": "object", "description": "Desafío criptográfico HMAC-SHA256 resuelto por el operador" },
+          "confirmed": { "type": "boolean", "description": "Indicador de UI; no autoriza. La autorización es confirmation_id." },
+          "confirmation_id": { "type": "string", "description": "Id de una confirmación aprobada por el operador por canal separado (isymcp allow confirm <id>). Un solo uso, atada al payload exacto." },
+          "operator_grant": { "type": "object", "deprecated": true, "description": "OBSOLETO: un grant enviado por el solicitante se rechaza siempre (DENY)." },
           "cwd": { "type": "string", "description": "Directorio de trabajo relativo al workspace" },
           "timeoutMs": { "type": "integer", "description": "Tiempo límite en milisegundos (máximo 60000)" }
         },
@@ -362,7 +364,7 @@
           "duration_ms": { "type": "number" },
           "requires_confirmation": { "type": "boolean" },
           "warning": { "type": "string" },
-          "operator_grant": { "type": "object" },
+          "confirmation": { "$ref": "#/components/schemas/OperatorConfirmationChallenge" },
           "error": { "type": "string" }
         },
         "required": ["ok", "command", "full_command", "stdout", "stderr", "exit_code", "duration_ms"]
@@ -373,7 +375,8 @@
           "action": { "type": "string", "description": "Acción del gateway (ej: 'monitor.status', 'media.list')" },
           "arguments": { "type": "object", "description": "Parámetros de la acción" },
           "confirmed": { "type": "boolean" },
-          "operator_grant": { "type": "object" }
+          "confirmation_id": { "type": "string", "description": "Id de una confirmación aprobada por el operador por canal separado (isymcp allow confirm <id>). Un solo uso, atada al payload exacto." },
+          "operator_grant": { "type": "object", "deprecated": true, "description": "OBSOLETO: un grant enviado por el solicitante se rechaza siempre (DENY)." }
         },
         "required": ["action"]
       },
@@ -386,9 +389,20 @@
           "error": { "type": "string" },
           "requires_confirmation": { "type": "boolean" },
           "warning": { "type": "string" },
-          "operator_grant": { "type": "object" }
+          "confirmation": { "$ref": "#/components/schemas/OperatorConfirmationChallenge" }
         },
         "required": ["ok", "action"]
+      },
+      "OperatorConfirmationChallenge": {
+        "type": "object",
+        "description": "Solicitud de aprobación. No autoriza nada: el operador aprueba en su terminal con approve_command.",
+        "properties": {
+          "confirmation_id": { "type": "string" },
+          "payload_sha256": { "type": "string" },
+          "expires_at": { "type": "integer" },
+          "approve_command": { "type": "string" }
+        },
+        "required": ["confirmation_id", "payload_sha256", "expires_at", "approve_command"]
       }
     }
   }

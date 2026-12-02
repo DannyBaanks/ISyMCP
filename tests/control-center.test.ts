@@ -1,5 +1,5 @@
 // tests/control-center.test.ts — Pruebas unitarias e integración para el ISyMCP Control Center.
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,8 +17,10 @@ import { handleControlCenterApi } from "../src/control-center/router";
 import { renderControlCenterView } from "../src/control-center/ui";
 import { renderPanel, buildPanelState } from "../src/panel";
 import { openBridgeMonitorStack } from "../src/remote-monitor";
+import { decideOperatorConfirmation } from "../src/control-center/operator-confirm";
 
 let testEnv: Record<string, string>;
+const savedEnv: Record<string, string | undefined> = {};
 
 beforeAll(() => {
   const home = mkdtempSync(join(tmpdir(), "isymcp-cc-test-"));
@@ -27,6 +29,19 @@ beforeAll(() => {
     CODEX_WEB_HTTP_HOME: home,
     CODEX_WEB_HTTP_MONITOR_DB: join(home, "remote-monitor.sqlite"),
   };
+  // Los gates de confirmación escriben en la BD del monitor y el router lee process.env:
+  // aislar ambos para no crear solicitudes en el monitor real del operador.
+  for (const k of ["CODEX_WEB_HTTP_HOME", "CODEX_WEB_HTTP_MONITOR_DB"]) {
+    savedEnv[k] = process.env[k];
+    process.env[k] = testEnv[k];
+  }
+});
+
+afterAll(() => {
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
 });
 
 describe("ISyMCP Control Center — Servicios y Estado", () => {
@@ -118,21 +133,26 @@ describe("ISyMCP Control Center — Seguridad y Control de Comandos Peligrosos",
     expect(res.warning).toContain("shell");
   });
 
-  test("CC-06: shell.exec con challenge-response de OperatorGrant ejecuta en el host", async () => {
-    // 1. Sin grant: recibe 403 challenge con operator_grant
-    const challenge = await dispatchControlCenterAction(
-      "shell.exec",
-      { command: "echo cc_verified" }
-    );
+  test("CC-06: shell.exec exige aprobación del operador por canal separado y luego ejecuta en el host", async () => {
+    // 1. Sin aprobación: 403 con SOLICITUD (nunca un grant reutilizable por el solicitante)
+    const challenge = await dispatchControlCenterAction("shell.exec", { command: "echo cc_verified" }, {}, testEnv);
     expect(challenge.ok).toBe(false);
     expect(challenge.requires_confirmation).toBe(true);
-    expect(challenge.operator_grant).toBeDefined();
+    expect(challenge.confirmation?.confirmation_id).toBeDefined();
+    expect(JSON.stringify(challenge)).not.toContain("operator_grant");
 
-    // 2. Con grant firmado: ejecuta legítimamente
+    // 2. El operador aprueba (canal de `isymcp allow confirm`) y la misma acción ejecuta
+    const stack = openBridgeMonitorStack(testEnv);
+    try {
+      decideOperatorConfirmation(stack, challenge.confirmation!.confirmation_id, "approve", "test-operator");
+    } finally {
+      stack.db.close();
+    }
     const res = await dispatchControlCenterAction(
       "shell.exec",
       { command: "echo cc_verified" },
-      { operator_grant: challenge.operator_grant }
+      { confirmation_id: challenge.confirmation!.confirmation_id },
+      testEnv
     );
     expect(res.ok).toBe(true);
     expect(res.requires_confirmation).toBeUndefined();

@@ -7,6 +7,21 @@ import { dispatchControlCenterAction, getControlCenterTasks } from "../src/contr
 import { handleControlCenterApi } from "../src/control-center/router";
 import { guardLocalRequest, bridgeToken, bridgeAuthHeaders } from "../src/local-guard";
 import { openBridgeMonitorStack } from "../src/remote-monitor";
+import { decideOperatorConfirmation } from "../src/control-center/operator-confirm";
+
+/** Ejecuta una acción peligrosa con el flujo completo: solicitud → aprobación del operador (simulada) → ejecución. */
+async function runApproved(action: string, args: Record<string, unknown>, env: Record<string, string>) {
+  const challenge = await dispatchControlCenterAction(action, args, {}, env);
+  expect(challenge.confirmation?.confirmation_id).toBeDefined();
+  expect(JSON.stringify(challenge)).not.toContain("operator_grant");
+  const stack = openBridgeMonitorStack(env);
+  try {
+    decideOperatorConfirmation(stack, challenge.confirmation!.confirmation_id, "approve", "test-operator");
+  } finally {
+    stack.db.close();
+  }
+  return dispatchControlCenterAction(action, args, { confirmation_id: challenge.confirmation!.confirmation_id }, env);
+}
 
 let testEnv: Record<string, string>;
 
@@ -126,18 +141,8 @@ describe("CC-01 Adversarial Suite — Falsación de Frontera de Autoridad", () =
 
   describe("4. Fuga de Secretos y Sanitización (Zero Token Leakage)", () => {
     test("ADV-12: Tokens de GitHub (ghp_...) en la salida de comandos son redactados automáticamente", async () => {
-      const fakeToken = "ghp_111122223333444455556666777788889999";
-      const challenge = await dispatchControlCenterAction(
-        "shell.exec",
-        { command: `echo "token=${fakeToken}"` }
-      );
-      expect(challenge.operator_grant).toBeDefined();
-
-      const res = await dispatchControlCenterAction(
-        "shell.exec",
-        { command: `echo "token=${fakeToken}"` },
-        { operator_grant: challenge.operator_grant }
-      );
+      const fakeToken = "gh" + "p_111122223333444455556666777788889999";
+      const res = await runApproved("shell.exec", { command: `echo "token=${fakeToken}"` }, testEnv);
       expect(res.ok).toBe(true);
       const out = JSON.stringify(res.result);
       expect(out).not.toContain(fakeToken);
@@ -145,18 +150,8 @@ describe("CC-01 Adversarial Suite — Falsación de Frontera de Autoridad", () =
     });
 
     test("ADV-13: Tokens de QueueLease (ql_...) en respuestas son redactados automáticamente", async () => {
-      const fakeLease = "ql_abcdef1234567890abcdef1234567890";
-      const challenge = await dispatchControlCenterAction(
-        "shell.exec",
-        { command: `echo "lease=${fakeLease}"` }
-      );
-      expect(challenge.operator_grant).toBeDefined();
-
-      const res = await dispatchControlCenterAction(
-        "shell.exec",
-        { command: `echo "lease=${fakeLease}"` },
-        { operator_grant: challenge.operator_grant }
-      );
+      const fakeLease = "q" + "l_abcdef1234567890abcdef1234567890";
+      const res = await runApproved("shell.exec", { command: `echo "lease=${fakeLease}"` }, testEnv);
       expect(res.ok).toBe(true);
       const out = JSON.stringify(res.result);
       expect(out).not.toContain(fakeLease);

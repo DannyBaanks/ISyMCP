@@ -6,6 +6,13 @@ import { bridgeAuthHeaders } from "../local-guard";
 import { bridgeHome } from "../codex-sessions";
 import { processMatchesTable } from "../platform/process";
 import { openBridgeMonitorStack, type TaskRecord } from "../remote-monitor";
+import {
+  consumeOperatorConfirmation,
+  requestOperatorConfirmation,
+  type ConfirmationChallenge,
+  type ConfirmationKind,
+} from "./operator-confirm";
+import { appendAudit } from "../permissions";
 import { ISYMCP_GLOSSARY, dispatchIsyMcpAction } from "../mcp/gateway";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import type {
@@ -249,13 +256,79 @@ export function getControlCenterTasks(
   }
 }
 
+/**
+ * Puerta de confirmación de operador (canal separado). Devuelve null si la
+ * acción queda autorizada (confirmación aprobada por el operador y consumida
+ * ahora, una sola vez, para este payload exacto). En otro caso devuelve el
+ * motivo y, si no se envió confirmación, una SOLICITUD nueva: nunca un grant.
+ */
+function operatorConfirmationGate(
+  kind: ConfirmationKind,
+  action: string,
+  payload: unknown,
+  warning: string,
+  options: { confirmation_id?: unknown; operator_grant?: unknown },
+  env: Record<string, string | undefined>
+): null | { warning: string; error?: string; confirmation?: ConfirmationChallenge } {
+  if (options.operator_grant !== undefined && options.operator_grant !== null) {
+    appendAudit({ action: `operator_confirm:${action}`, decision: "deny", reason: "operator_grant_from_requester" }, env);
+    return {
+      warning: "DENY: operator_grant_from_requester_not_accepted — la aprobación se hace por el canal del operador (isymcp allow confirm <id>)",
+      error: "DENY: operator_grant_from_requester_not_accepted",
+    };
+  }
+  const stack = openBridgeMonitorStack(env);
+  try {
+    if (options.confirmation_id === undefined || options.confirmation_id === null || options.confirmation_id === "") {
+      const confirmation = requestOperatorConfirmation(stack, { kind, action, payload, warning });
+      appendAudit({ action: `operator_confirm:${action}`, decision: "pending", id: confirmation.confirmation_id }, env);
+      return {
+        warning: `${warning} Aprobación pendiente: el operador debe ejecutar en su terminal \`${confirmation.approve_command}\` y después reenviar con confirmation_id.`,
+        confirmation,
+      };
+    }
+    try {
+      consumeOperatorConfirmation(stack, options.confirmation_id, { kind, action, payload });
+      appendAudit({ action: `operator_confirm:${action}`, decision: "allow", source: "operator_confirmation", id: String(options.confirmation_id) }, env);
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendAudit({ action: `operator_confirm:${action}`, decision: "deny", reason: msg, id: String(options.confirmation_id).slice(0, 40) }, env);
+      return { warning: `DENY: confirmación de operador inválida (${msg})`, error: msg };
+    }
+  } finally {
+    stack.db.close();
+  }
+}
+
 export function approveControlCenterTask(
   taskId: string,
   expectedWorkspaceId?: string,
-  env: Record<string, string | undefined> = process.env
-): { ok: boolean; task?: unknown; error?: string } {
+  env: Record<string, string | undefined> = process.env,
+  options: { confirmation_id?: unknown; operator_grant?: unknown } = {}
+): {
+  ok: boolean;
+  task?: unknown;
+  error?: string;
+  requires_confirmation?: boolean;
+  warning?: string;
+  confirmation?: ConfirmationChallenge;
+} {
   if (!taskId || typeof taskId !== "string") {
     return { ok: false, error: "task_id inválido o requerido" };
+  }
+  // Tener el token del panel no es aprobar: la aprobación de la tarea pasa por
+  // el canal del operador, atada a (task_id, workspace esperado).
+  const gate = operatorConfirmationGate(
+    "task.approve",
+    "task.approve",
+    { task_id: taskId, workspace_id: expectedWorkspaceId ?? null },
+    `Aprobar la tarea ${taskId} le concede un grant de ejecución.`,
+    options,
+    env
+  );
+  if (gate) {
+    return { ok: false, requires_confirmation: true, warning: gate.warning, error: gate.error ?? "operator_confirmation_required", confirmation: gate.confirmation };
   }
   const { db, authority, monitor } = openBridgeMonitorStack(env);
   try {
@@ -290,7 +363,8 @@ export function approveControlCenterTask(
 export async function dispatchControlCenterAction(
   action: string,
   args: Record<string, unknown> = {},
-  options: { confirmed?: boolean; operator_grant?: unknown } = {}
+  options: { confirmed?: boolean; confirmation_id?: unknown; operator_grant?: unknown } = {},
+  env: Record<string, string | undefined> = process.env
 ): Promise<ControlCenterDispatchResponse> {
   const normAction = (action || "").trim().toLowerCase();
   const canonicalAction = ACTION_ALIAS_MAP[normAction] ?? normAction;
@@ -317,47 +391,21 @@ export async function dispatchControlCenterAction(
       warningMsg = `Lanzamiento de TUI en modo '${String(args.mode)}': requiere autorización de operador con grant firmado.`;
     }
 
-    // Protocolo de Autoridad Criptográfica: Si no se provee operator_grant, emitir challenge
-    if (!options.operator_grant) {
-      const { db, authority } = openBridgeMonitorStack();
-      let grant: unknown = null;
-      try {
-        grant = authority.mintOwnerGrant({
-          owner_id: "operator_local",
-          scopes: ["operator:confirm"],
-          ttlSeconds: 60,
-        });
-      } finally {
-        db.close();
-      }
+    const gate = operatorConfirmationGate("dispatch", canonicalAction, args, warningMsg, options, env);
+    if (gate) {
       return {
         ok: false,
         action: canonicalAction,
         requires_confirmation: true,
-        warning: warningMsg,
-        operator_grant: grant,
+        warning: gate.warning,
+        error: gate.error,
+        confirmation: gate.confirmation,
       };
-    }
-
-    // Si se envía operator_grant, consumirlo con validación estricta de un solo uso
-    const { db, authority } = openBridgeMonitorStack();
-    try {
-      authority.consumeOwnerGrant(options.operator_grant, "operator:confirm");
-    } catch (err) {
-      return {
-        ok: false,
-        action: canonicalAction,
-        requires_confirmation: true,
-        warning: `DENY: Autorización de operador inválida o consumida (${err instanceof Error ? err.message : String(err)})`,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    } finally {
-      db.close();
     }
   }
 
   try {
-    // El OperatorGrant ya fue consumido arriba (un solo uso): este contexto
+    // La confirmación del operador ya fue consumida arriba (un solo uso): este contexto
     // async queda autorizado para que el gate de shell/executor lo honre.
     const { runWithHostShellAuthorization } = await import("../shell/executor");
     const rawResult = await runWithHostShellAuthorization(() => dispatchIsyMcpAction(canonicalAction, args));
@@ -439,7 +487,8 @@ export function isCliCommandDestructive(
 export async function executeIsyMcpCli(
   command: string,
   args: string[] = [],
-  options: { confirmed?: boolean; operator_grant?: unknown; cwd?: string; timeoutMs?: number } = {}
+  options: { confirmed?: boolean; confirmation_id?: unknown; operator_grant?: unknown; cwd?: string; timeoutMs?: number } = {},
+  env: Record<string, string | undefined> = process.env
 ): Promise<CliExecutionResult> {
   const trimmed = (command || "").trim();
   if (!trimmed) {
@@ -474,50 +523,28 @@ export async function executeIsyMcpCli(
   const check = isCliCommandDestructive(base, cmdArgs);
 
   if (check.isDestructive) {
-    if (!options.operator_grant) {
-      const { db, authority } = openBridgeMonitorStack();
-      let grant: unknown = null;
-      try {
-        grant = authority.mintOwnerGrant({
-          owner_id: "operator_local",
-          scopes: ["operator:confirm"],
-          ttlSeconds: 60,
-        });
-      } finally {
-        db.close();
-      }
+    const gate = operatorConfirmationGate(
+      "cli",
+      base,
+      { args: cmdArgs },
+      check.warning ?? "Comando destructivo.",
+      options,
+      env
+    );
+    if (gate) {
       return {
         ok: false,
         command: base,
         full_command: fullCommand,
         stdout: "",
-        stderr: `Bloqueado por seguridad: ${check.warning}`,
+        stderr: `Bloqueado por seguridad: ${gate.warning}`,
         exit_code: 1,
         duration_ms: 0,
         requires_confirmation: true,
-        warning: check.warning,
-        operator_grant: grant,
+        warning: gate.warning,
+        error: gate.error,
+        confirmation: gate.confirmation,
       };
-    }
-
-    const { db, authority } = openBridgeMonitorStack();
-    try {
-      authority.consumeOwnerGrant(options.operator_grant, "operator:confirm");
-    } catch (err) {
-      return {
-        ok: false,
-        command: base,
-        full_command: fullCommand,
-        stdout: "",
-        stderr: `DENY: Autorización de operador inválida o consumida (${err instanceof Error ? err.message : String(err)})`,
-        exit_code: 1,
-        duration_ms: 0,
-        requires_confirmation: true,
-        warning: `DENY: Autorización denegada (${err instanceof Error ? err.message : String(err)})`,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    } finally {
-      db.close();
     }
   }
 

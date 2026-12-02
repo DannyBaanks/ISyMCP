@@ -1032,7 +1032,7 @@ async function ccSubmitAction(ev) {
   }
 
   const confirmed = document.getElementById('cc-confirm-checkbox').checked;
-  const operatorGrant = ccSelectedAction.operator_grant || undefined;
+  const confirmationId = ccSelectedAction.confirmation_id || undefined;
   const out = document.getElementById('cc-action-output');
   out.textContent = 'Ejecutando ' + ccSelectedAction.name + '...';
 
@@ -1044,17 +1044,19 @@ async function ccSubmitAction(ev) {
         action: ccSelectedAction.name,
         arguments: args,
         confirmed,
-        operator_grant: confirmed ? operatorGrant : undefined,
+        confirmation_id: confirmed ? confirmationId : undefined,
       })
     });
     const data = await res.json();
     if (res.status === 403 && data.requires_confirmation) {
-      ccSelectedAction.operator_grant = data.operator_grant;
+      // El panel solo recibe una SOLICITUD; aprobar se hace en la terminal del operador.
+      if (data.confirmation) ccSelectedAction.confirmation_id = data.confirmation.confirmation_id;
+      else if (!String(data.error || '').includes('pending_operator')) ccSelectedAction.confirmation_id = null;
       document.getElementById('cc-action-danger').style.display = 'block';
       document.getElementById('cc-action-danger-text').textContent = data.warning;
       out.textContent = '⚠️ Bloqueado: ' + data.warning;
     } else {
-      ccSelectedAction.operator_grant = null;
+      ccSelectedAction.confirmation_id = null;
       out.textContent = JSON.stringify(data, null, 2);
     }
   } catch (err) {
@@ -1090,14 +1092,22 @@ async function ccLoadTasks() {
   }
 }
 
+const ccTaskConfirmations = {};
 async function ccApproveTask(taskId) {
   try {
     const res = await fetch('/api/control-center/tasks/approve', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ task_id: taskId })
+      body: JSON.stringify({ task_id: taskId, confirmation_id: ccTaskConfirmations[taskId] })
     });
     const data = await res.json();
+    if (res.status === 403 && data.requires_confirmation) {
+      if (data.confirmation) ccTaskConfirmations[taskId] = data.confirmation.confirmation_id;
+      else if (!String(data.error || '').includes('pending_operator')) delete ccTaskConfirmations[taskId];
+      alert('⚠️ ' + data.warning + '\\n\\nDespués de aprobar en la terminal, pulsa Aprobar otra vez.');
+      return;
+    }
+    delete ccTaskConfirmations[taskId];
     if (data.ok) {
       alert('✓ Tarea aprobada: ' + taskId);
       ccLoadTasks();
@@ -1299,9 +1309,9 @@ async function ccRunPendingDestructive() {
     return;
   }
   if (!ccPendingDestructive) return;
-  const { cmd, args, operator_grant } = ccPendingDestructive;
+  const { cmd, args, confirmation_id } = ccPendingDestructive;
   ccCancelPendingDestructive();
-  await ccExecuteCliCommand(cmd, args, { confirmed: true, operator_grant });
+  await ccExecuteCliCommand(cmd, args, { confirmed: true, confirmation_id });
 }
 
 async function ccExecuteCliCommand(cmd, args = [], options = {}) {
@@ -1332,7 +1342,7 @@ async function ccExecuteCliCommand(cmd, args = [], options = {}) {
         command: cmd,
         args,
         confirmed: options.confirmed === true,
-        operator_grant: options.operator_grant,
+        confirmation_id: options.confirmation_id,
       })
     });
 
@@ -1343,14 +1353,15 @@ async function ccExecuteCliCommand(cmd, args = [], options = {}) {
         badge.className = 'cc-badge warn';
         badge.textContent = 'CONFIRMACIÓN REQUERIDA';
       }
-      ccPendingDestructive = { cmd, args, operator_grant: data.operator_grant };
+      const keepId = String(data.error || '').includes('pending_operator') ? options.confirmation_id : undefined;
+      ccPendingDestructive = { cmd, args, confirmation_id: data.confirmation ? data.confirmation.confirmation_id : keepId };
       const box = document.getElementById('cc-cli-confirm-box');
       const msg = document.getElementById('cc-cli-confirm-msg');
       if (box && msg) {
         box.style.display = 'block';
         msg.textContent = '⚠️ Bloqueado: ' + data.warning;
       }
-      if (con) con.textContent = '$ isymcp ' + cmd + '\\n✗ Bloqueado por seguridad: ' + data.warning + '\\n\\nConfirma abajo para proceder con la ejecución.';
+      if (con) con.textContent = '$ isymcp ' + cmd + '\\n✗ Bloqueado por seguridad: ' + data.warning + '\\n\\nAprueba en tu terminal con el comando indicado y luego confirma abajo para reenviar.';
       return;
     }
 
