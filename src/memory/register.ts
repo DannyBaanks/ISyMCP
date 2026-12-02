@@ -248,9 +248,13 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
         user: z.string().max(32).optional().describe("ID de usuario destino en personal:<user> (por defecto el configurado por política)."),
         agent: z.string().max(32).optional().describe("Agente que realiza la importación."),
         batch_id: z.string().max(80).optional().describe("Identificador estable del lote para reanudación idempotente tras interrupciones."),
-        dry_run: z.boolean().optional().default(false).describe("true para previsualizar creaciones, duplicados, contradicciones y rechazos sin escribir en disco."),
+        migration_id: z.string().max(80).optional().describe("Identificador lógico de la migración (para lotes encadenados o Dual Mode)."),
+        mode: z.enum(["simple", "complete"]).optional().default("complete").describe("Modo de migración: 'simple' (rápido, excluye sensibles por defecto y genera approval_digest) o 'complete' (exhaustivo por lotes)."),
+        dry_run: z.boolean().optional().default(false).describe("true para previsualizar creaciones, duplicados, contradicciones, ítems sensibles y approval_digest sin escribir en disco."),
         source_assistant: z.string().max(32).optional().describe("Asistente de origen de los recuerdos (ej. 'chatgpt', 'gemini', 'claude')."),
         semantic_threshold: z.number().min(0.4).max(0.99).optional().default(0.72).describe("Umbral de similitud léxica para deduplicación semántica (por defecto 0.72)."),
+        approved_payload_sha256: z.string().max(128).optional().describe("Digest de aprobación devuelto por dry_run/preview; valida que payload, destino y sensibilidad no hayan cambiado."),
+        verbosity: z.enum(["quiet", "normal", "verbose", "audit"]).optional().describe("Nivel de detalle de salida: quiet | normal | verbose | audit."),
         items: z
           .array(
             z.object({
@@ -262,15 +266,31 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
               content: z.string().max(20000),
               evidence_quote: z.string().max(1000).optional(),
               occurred_at: z.string().max(40).optional(),
+              source_date: z.string().max(40).optional(),
+              verification_hint: z.string().max(120).optional(),
               source_assistant: z.string().max(32).optional(),
               source: z.string().max(240).optional(),
               claim_kind: claimKindEnum.optional(),
               evidence: evidenceEnum.optional(),
               status: z.enum(["active", "superseded", "contradicted", "historical", "archived"]).optional(),
               sensitivity: sensitivityEnum.optional(),
+              access_policy: z
+                .object({
+                  allow_agents: z.array(z.string().max(32)).optional(),
+                  deny_agents: z.array(z.string().max(32)).optional(),
+                })
+                .optional(),
               links: z.array(z.string().max(120)).optional(),
               contradicts: z.array(z.string().max(120)).optional(),
               supersedes: z.string().max(120).optional(),
+              relations: z
+                .array(
+                  z.object({
+                    type: z.enum(["thematic", "supersedes", "corrects", "contradicts", "refines", "depends_on", "distinct_from"]),
+                    target: z.string().max(120),
+                  }),
+                )
+                .optional(),
             }),
           )
           .min(1)

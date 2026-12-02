@@ -313,6 +313,87 @@ export interface PersonalAccessContext {
   pinnedUser?: string;
   category?: string;
   sensitivity?: SensitivityLevel;
+  transport?: "local" | "remote";
+  /** True si la identidad del actor fue autenticada por el transporte/política (no solo por input del cliente). */
+  authenticatedActor?: boolean;
+}
+
+export interface NoteAccessPolicy {
+  allow_agents: string[];
+  deny_agents: string[];
+}
+
+/**
+ * Extrae la política individual `<!-- isypc:access {...} -->` de una nota Markdown ISyPC.
+ * Semántica documentada:
+ *   - Ausente / null -> { allow_agents: [], deny_agents: [] } (hereda política del espacio).
+ *   - deny_agents tiene prioridad ABSOLUTA sobre allow_agents (incluso en ACL contradictorias).
+ *   - allow_agents no vacía exige pertenencia explícita del actor.
+ */
+export function parseNoteAccessPolicy(rawMarkdown: string): NoteAccessPolicy {
+  const m = rawMarkdown.match(/<!--\s*isypc:access\s*(\{[\s\S]*?\})\s*-->/);
+  if (!m) return { allow_agents: [], deny_agents: [] };
+  try {
+    const parsed = JSON.parse(m[1]!) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { allow_agents: [], deny_agents: [] };
+    }
+    const normList = (v: unknown): string[] =>
+      Array.isArray(v)
+        ? v.map((x) => String(x ?? "").trim().toLowerCase()).filter((x) => AGENT_ID_RX.test(x))
+        : [];
+    return {
+      allow_agents: normList(parsed.allow_agents),
+      deny_agents: normList(parsed.deny_agents),
+    };
+  } catch {
+    // Bloque de acceso corrupto -> fail-closed (bloquear acceso).
+    return { allow_agents: ["__corrupt_acl_deny__"], deny_agents: ["*"] };
+  }
+}
+
+/**
+ * Evaluador único a nivel de nota individual (Block A02):
+ * Combina categoría excluida, techo de sensibilidad y ACL por nota (`deny_agents` > `allow_agents`).
+ */
+export function evaluateNoteAccess(
+  metadata: Record<string, string>,
+  noteAcl: NoteAccessPolicy,
+  actor: string,
+  policy: MemoryPolicy,
+): MemoryAccessDecision {
+  const cat = (metadata.category || metadata.project || "").trim().toLowerCase();
+  if (cat && policy.personal_excluded_categories?.includes(cat)) {
+    return {
+      ok: false,
+      reason: "personal_category_excluded",
+      message: `DENIED: la categoría personal '${cat}' está excluida por política del usuario.`,
+    };
+  }
+  const sens = (metadata.sensitivity || "normal").trim().toLowerCase();
+  if (sensitivityRank(sens) > sensitivityRank(policy.personal_max_sensitivity)) {
+    return {
+      ok: false,
+      reason: "personal_sensitivity_denied",
+      message: `DENIED: sensibilidad '${sens}' excede el máximo permitido ('${policy.personal_max_sensitivity}').`,
+    };
+  }
+  const normActor = actor.trim().toLowerCase();
+  if (noteAcl.deny_agents.includes("*") || noteAcl.deny_agents.includes(normActor)) {
+    return {
+      ok: false,
+      reason: "note_agent_denied",
+      message: `DENIED: el agente '${normActor}' está explícitamente denegado por la política individual de la nota.`,
+    };
+  }
+  if (noteAcl.allow_agents.length > 0 && !noteAcl.allow_agents.includes(normActor)) {
+    return {
+      ok: false,
+      reason: "note_agent_not_allowed",
+      message: `DENIED: el agente '${normActor}' no figura en allow_agents de la nota.`,
+    };
+  }
+  return { ok: true };
 }
 
 export function checkMemoryAccess(
@@ -335,6 +416,16 @@ export function checkMemoryAccess(
     ? normalizeAgentId(env.ISYMCP_MEMORY_PINNED_AGENT, policy.default_agent)
     : policy.pinned_agent);
 
+  // Block A01: un actor remoto sin identidad verificada por transporte o política recibe DENY fail-closed.
+  const isRemote = personalCtx?.transport === "remote" || env.ISYMCP_MEMORY_TRANSPORT === "remote";
+  if (isRemote && !effectivePin && !personalCtx?.authenticatedActor) {
+    return {
+      ok: false,
+      reason: "remote_actor_unauthenticated",
+      message: "DENIED: acceso remoto denegado sin identidad de agente verificada por el transporte o política (pinned_agent).",
+    };
+  }
+
   if (effectivePin && space === "agent" && agent !== effectivePin) {
     if (op === "read" && !policy.allow_cross_agent_read) {
       return {
@@ -352,17 +443,32 @@ export function checkMemoryAccess(
     }
   }
 
-  if (policy.allowed_agents && policy.allowed_agents.length > 0 && !policy.allowed_agents.includes(agent)) {
-    return {
-      ok: false,
-      reason: "agent_not_allowed",
-      message: `DENIED: el agente '${agent}' no está en la lista permitida de memory-policy.json.`,
-    };
+  // Semántica explícita de allowlist global (Block A02):
+  //   - Campo ausente / null (undefined) -> sin filtro global adicional (se aplican pins y denylist).
+  //   - Lista vacía explícita ([]) -> fail-closed: ningún agente permitido.
+  //   - Lista explícita no vacía -> solo los agentes listados.
+  const actorGlobal = effectivePin ?? agent;
+  if (policy.allowed_agents !== undefined) {
+    if (policy.allowed_agents.length === 0) {
+      return {
+        ok: false,
+        reason: "agent_allowlist_empty",
+        message: "DENIED: allowed_agents está configurado como lista vacía (ningún agente autorizado).",
+      };
+    }
+    if (!policy.allowed_agents.includes(actorGlobal) || !policy.allowed_agents.includes(agent)) {
+      return {
+        ok: false,
+        reason: "agent_not_allowed",
+        message: `DENIED: el agente '${actorGlobal}' no está en la lista permitida de memory-policy.json.`,
+      };
+    }
   }
 
   // Controles dedicados del espacio personal:<user_id> (aplicados en el servidor, nunca solo por prompt)
   if (space === "personal") {
     const actor = effectivePin ?? agent;
+    // Precedencia: denylist explícita SIEMPRE gana sobre allowlist (incluso en configuraciones contradictorias).
     if (policy.personal_denied_agents?.includes(actor)) {
       return {
         ok: false,
@@ -370,12 +476,21 @@ export function checkMemoryAccess(
         message: `DENIED: el acceso del agente '${actor}' al contexto personal fue revocado por el operador.`,
       };
     }
-    if (policy.personal_allowed_agents && policy.personal_allowed_agents.length > 0 && !policy.personal_allowed_agents.includes(actor)) {
-      return {
-        ok: false,
-        reason: "personal_agent_not_allowed",
-        message: `DENIED: el agente '${actor}' no está autorizado para acceder al contexto personal.`,
-      };
+    if (policy.personal_allowed_agents !== undefined) {
+      if (policy.personal_allowed_agents.length === 0) {
+        return {
+          ok: false,
+          reason: "personal_allowlist_empty",
+          message: "DENIED: personal_allowed_agents está vacío (acceso personal cerrado por política).",
+        };
+      }
+      if (!policy.personal_allowed_agents.includes(actor)) {
+        return {
+          ok: false,
+          reason: "personal_agent_not_allowed",
+          message: `DENIED: el agente '${actor}' no está autorizado para acceder al contexto personal.`,
+        };
+      }
     }
     const effectiveUserPin = personalCtx?.pinnedUser ?? (
       env.ISYMCP_MEMORY_PINNED_USER?.trim() && env.ISYMCP_MEMORY_PINNED_USER.trim().toLowerCase() !== "none"
