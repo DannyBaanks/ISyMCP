@@ -327,6 +327,8 @@ describe("ISyMem × ISyMCP", () => {
       "memory.update",
       "memory.history",
       "memory.forget",
+      "memory.import",
+      "memory.export",
     ]);
 
     const desc = await dispatchIsyMcpAction("describe", { name: "memory_recall" });

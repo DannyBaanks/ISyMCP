@@ -1811,6 +1811,147 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
     },
   },
+  {
+    name: "memory.import",
+    family: "memory",
+    aliases: ["memory_import"],
+    glossary: {
+      "description": "Importación masiva/incremental (isypc.v1) hacia personal:<user> con dry_run, deduplicación, resume y contradicciones.",
+      "parameters": {
+        "user": "ID de usuario destino (defecto por política)",
+        "items": "Array de unidades isypc.v1",
+        "batch_id": "ID de lote para reanudación idempotente",
+        "dry_run": "true para previsualizar sin escribir",
+      },
+      "example": { "action": "memory.import", "arguments": { "dry_run": true, "batch_id": "b01", "items": [{ "category": "communication", "content": "..." }] } },
+    },
+    handler: async (args) => {
+      const { memoryImport } = await import("../memory/service");
+      const res = memoryImport(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "memory.export",
+    family: "memory",
+    aliases: ["memory_export"],
+    glossary: {
+      "description": "Exporta el contexto personal (personal:<user>) en formato portable isypc.v1 con manifest SHA-256.",
+      "parameters": {
+        "user": "ID de usuario",
+        "categories": "Lista opcional de categorías",
+      },
+      "example": { "action": "memory.export", "arguments": {} },
+    },
+    handler: async (args) => {
+      const { memoryExport } = await import("../memory/service");
+      const res = memoryExport(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  // ─── Familia compose (ISyMCP Compose Dispatch) ────────────────────────────
+  {
+    name: "compose.save",
+    family: "compose",
+    aliases: ["compose_save"],
+    glossary: {
+      "description": "Persiste una especificación de compose versionada en ISyMem (con SHA-256 y revisión incremental). Nunca autoriza ni ejecuta nada por sí sola.",
+      "parameters": {
+        "project": "Proyecto destino en ISyMem (requerido)",
+        "compose_slug": "Slug estable kebab-case del compose (requerido)",
+        "title": "Título legible del compose",
+        "summary": "Resumen breve de 1 línea",
+        "body": "Contenido completo del compose (requerido)",
+        "space": "'shared' (defecto) | 'agent'",
+      },
+      "example": {
+        "action": "compose.save",
+        "arguments": { "project": "isymarket", "compose_slug": "isymarket-v01-bootstrap", "title": "ISyMarket v0.1", "body": "# COMPOSE..." },
+      },
+    },
+    handler: async (args) => {
+      const { composeSave } = await import("../compose/service");
+      const res = composeSave(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "compose.dispatch",
+    family: "compose",
+    aliases: ["compose_dispatch"],
+    glossary: {
+      "description": "Despacha un compose guardado en ISyMem hacia un agente (claude, gemini, agy, codex, opencode, etc.) en un workspace verificado. Por defecto usa authorization='require_operator' (queda PENDING_APPROVAL hasta que el operador ejecute `isymcp compose approve <id>`). Con authorization='auto' solo ejecuta si el gate agent_spawn está ON.",
+      "parameters": {
+        "project": "Proyecto asociado (requerido)",
+        "compose_slug": "Slug del compose guardado en ISyMem (requerido)",
+        "revision": "Número de revisión esperado (opcional)",
+        "agent": "Agente destino: claude | gemini | agy | codex | opencode | ... (requerido)",
+        "workspace": "Nombre de repo/carpeta o ruta existente en disco (requerido)",
+        "session": "'new' (defecto) | 'existing'",
+        "authorization": "'require_operator' (defecto, fail-closed) | 'auto' (requiere agent_spawn ON)",
+        "persist_result": "true (defecto) para vincular resultados al compose en ISyMem",
+        "dry_run": "true para validar sin encolar ni ejecutar",
+      },
+      "example": {
+        "action": "compose.dispatch",
+        "arguments": {
+          "project": "isymarket",
+          "compose_slug": "isymarket-v01-bootstrap",
+          "revision": 1,
+          "agent": "claude",
+          "workspace": "ISyMarket",
+          "session": "new",
+          "authorization": "require_operator",
+          "persist_result": true,
+        },
+      },
+    },
+    handler: async (args) => {
+      const { composeDispatch } = await import("../compose/service");
+      const res = await composeDispatch(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "compose.list",
+    family: "compose",
+    aliases: ["compose_list", "compose.status"],
+    glossary: {
+      "description": "Lista el catálogo de composes guardados y sus despachos (estado, agente, workspace, revisión, resultado).",
+      "parameters": {
+        "project": "Filtrar por proyecto (opcional)",
+        "agent": "Filtrar por agente (opcional)",
+        "state": "Filtrar por estado: PENDING_APPROVAL | DISPATCHED | RUNNING | COMPLETED | FAILED | CANCELLED",
+        "limit": "Máximo de despachos a devolver (defecto 50)",
+      },
+      "example": { "action": "compose.list", "arguments": {} },
+    },
+    handler: async (args) => {
+      const { composeList } = await import("../compose/service");
+      const res = composeList(args as any);
+      return { ok: res.ok !== false, result: res };
+    },
+  },
+  {
+    name: "compose.complete",
+    family: "compose",
+    aliases: ["compose_complete"],
+    glossary: {
+      "description": "Marca un despacho como COMPLETED/FAILED/CANCELLED y persiste el resumen y commits en ISyMem enlazados al compose original.",
+      "parameters": {
+        "dispatch_id": "ID del despacho (requerido)",
+        "status": "'COMPLETED' (defecto) | 'FAILED' | 'CANCELLED'",
+        "result_summary": "Resumen de resultados y evidencia (requerido)",
+        "commits": "Array opcional de SHAs de commits",
+      },
+      "example": { "action": "compose.complete", "arguments": { "dispatch_id": "dsp-...", "result_summary": "Implementado y 100% tests PASS", "commits": ["a1b2c3d"] } },
+    },
+    handler: async (args) => {
+      const { composeComplete } = await import("../compose/service");
+      const res = composeComplete(args as any);
+      return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
 ];
 
 export const PREFIX_FAMILIES: PrefixFamily[] = [
