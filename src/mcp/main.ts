@@ -1217,20 +1217,33 @@ await server.connect(transport);
     send: (m: unknown) => Promise<void>;
   };
   const listIds = new Set<number | string>();
+  // tools/call de TODAS las tools (las registradas fuera de main.ts, como process_top, console_list o
+  // ask_reply, no pasan por sessionFrom y no dejaban rastro). Solo nombre, id y resultado: nunca argumentos.
+  const callIds = new Map<number | string, { tool: string; t0: number }>();
   const origOn = t.onmessage?.bind(t);
   if (origOn) {
     t.onmessage = (m, extra) => {
-      const msg = m as { id?: number | string; method?: string };
+      const msg = m as { id?: number | string; method?: string; params?: { name?: unknown } };
       if (msg?.method === "tools/list" && msg.id !== undefined) listIds.add(msg.id);
+      if (msg?.method === "tools/call" && msg.id !== undefined) {
+        const tool = typeof msg.params?.name === "string" ? msg.params.name.slice(0, 80) : "?";
+        callIds.set(msg.id, { tool, t0: Date.now() });
+        trace("rpc.call", { pid: process.pid, tool, rpc_id: msg.id });
+      }
       return origOn(m, extra);
     };
   }
   const origSend = t.send.bind(t);
   t.send = async (m) => {
-    const msg = m as { id?: number | string; result?: { tools?: { name: string }[] } };
+    const msg = m as { id?: number | string; result?: { tools?: { name: string }[]; isError?: boolean }; error?: unknown };
     if (msg?.id !== undefined && listIds.delete(msg.id)) {
       const names = Array.isArray(msg.result?.tools) ? msg.result!.tools!.map((x) => x.name) : [];
       trace("tools.list", { pid: process.pid, count: names.length, has_shell_exec: names.includes("shell_exec") });
+    }
+    const call = msg?.id !== undefined ? callIds.get(msg.id) : undefined;
+    if (call) {
+      callIds.delete(msg.id!);
+      trace("rpc.result", { pid: process.pid, tool: call.tool, rpc_id: msg.id, ok: !msg.error && msg.result?.isError !== true, ms: Date.now() - call.t0 });
     }
     return origSend(m);
   };
