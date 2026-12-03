@@ -408,7 +408,7 @@ export async function composeDispatch(
   const ws = resolveComposeWorkspace(input.workspace, env);
   if (!ws.ok) {
     appendComposeAudit({ action: "compose.dispatch", ok: false, slug, project, agent, workspace: input.workspace, reason: "workspace_not_found" }, env);
-    return { ok: false, error: ws.error };
+    return { ok: false, error: "error" in ws ? ws.error : "workspace_not_found" };
   }
 
   // 2. Recuperar el compose exacto desde ISyMem + validar revisión si existe en el catálogo

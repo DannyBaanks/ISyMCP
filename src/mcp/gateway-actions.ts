@@ -74,7 +74,8 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "hive": "Coordinación multi-agente headless en disco (extraída de isyco-worlds, sin GUI): registry, board.md, tasks.json, inboxes/outboxes y router.",
   "link": "Enlace cifrado E2E entre máquinas (munder-link@1 sobre LAN/Tailscale): peers, estado de oficina y delegación Hive.",
   "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256.",
-  "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución."
+  "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución.",
+  "compose": "Orquestación fail-closed de especificaciones Compose versionadas en ISyMem (compose.save, compose.dispatch, compose.list, compose.complete) con aprobación local del operador y reconciliación con evidencia."
 };
 
 /** Entrada del CLI isymcp que las consolas usan para responder. */

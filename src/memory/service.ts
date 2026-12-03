@@ -340,7 +340,7 @@ function runIsymem(
   baseEnv.ISYMEM_AUTHOR = target.author ? normalizeAgentId(target.author, target.agent) : target.agent;
   baseEnv.PYTHONUTF8 = "1";
 
-  const python = env.ISYMEM_PYTHON?.trim() || "python3";
+  const python = env.ISYMEM_PYTHON?.trim() || (process.platform === "win32" ? "python" : "python3");
   const proc = spawnSync(python, [bin, ...argv], {
     env: baseEnv,
     input: target.stdin,

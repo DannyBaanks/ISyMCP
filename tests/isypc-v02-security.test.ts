@@ -15,6 +15,7 @@ import {
   memoryRecall,
   memoryShow,
   memoryUpdate,
+  resolveIsymemBin,
 } from "../src/memory/service";
 import { dispatchIsyMcpAction } from "../src/mcp/gateway";
 
@@ -39,7 +40,15 @@ function isolatedEnv(root: string): Record<string, string | undefined> {
   };
 }
 
-describe("ISyPC v0.2 — Block A Security, Uniform ACLs, Gateway Parity & Dual Mode", () => {
+const hasIsymem = (() => {
+  try {
+    return Boolean(resolveIsymemBin());
+  } catch {
+    return false;
+  }
+})();
+
+describe.skipIf(!hasIsymem)("ISyPC v0.2 — Block A Security, Uniform ACLs, Gateway Parity & Dual Mode", () => {
   let tmp: string;
   let env: Record<string, string | undefined>;
 
