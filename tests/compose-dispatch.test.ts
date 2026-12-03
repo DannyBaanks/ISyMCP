@@ -5,10 +5,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { composeApprove, composeComplete, composeDispatch, composeList, composeSave } from "../src/compose/service";
 import { GATEWAY_ACTIONS } from "../src/mcp/gateway-actions";
+import { resolveIsymemBin } from "../src/memory/service";
 
-const ISYMEM_SCRIPT = join(import.meta.dir, "..", "..", "ISyMem", "agent_memory.py");
+const SIBLING_ISYMEM = join(import.meta.dir, "..", "..", "ISyMem", "agent_memory.py");
+const ISYMEM_SCRIPT = existsSync(SIBLING_ISYMEM)
+  ? SIBLING_ISYMEM
+  : (() => {
+      try {
+        return resolveIsymemBin();
+      } catch {
+        return "";
+      }
+    })();
 
-describe("ISyMCP Compose Dispatch", () => {
+describe.skipIf(!ISYMEM_SCRIPT)("ISyMCP Compose Dispatch", () => {
   let tmpRoot = "";
   let wsDir = "";
   let env: Record<string, string | undefined> = {};

@@ -14,11 +14,21 @@ import {
   memoryRecall,
   memoryShow,
   memoryUpdate,
+  resolveIsymemBin,
 } from "../src/memory/service";
 
-const ISYMEM_SCRIPT = join(import.meta.dir, "..", "..", "ISyMem", "agent_memory.py");
+const SIBLING_ISYMEM = join(import.meta.dir, "..", "..", "ISyMem", "agent_memory.py");
+const ISYMEM_SCRIPT = existsSync(SIBLING_ISYMEM)
+  ? SIBLING_ISYMEM
+  : (() => {
+      try {
+        return resolveIsymemBin();
+      } catch {
+        return "";
+      }
+    })();
 
-describe("ISyMem Personal Context (ISyPC) × ISyMCP", () => {
+describe.skipIf(!ISYMEM_SCRIPT)("ISyMem Personal Context (ISyPC) × ISyMCP", () => {
   let tmpRoot = "";
   let env: Record<string, string | undefined> = {};
 

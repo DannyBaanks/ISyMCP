@@ -18,6 +18,7 @@ import {
   memoryRecall,
   memoryShow,
   memoryUpdate,
+  resolveIsymemBin,
 } from "../src/memory/service";
 import { dispatchIsyMcpAction, ISYMCP_GLOSSARY } from "../src/mcp/gateway";
 
@@ -39,7 +40,15 @@ function isolatedEnv(root: string): Record<string, string | undefined> {
   };
 }
 
-describe("ISyMem × ISyMCP", () => {
+const hasIsymem = (() => {
+  try {
+    return Boolean(resolveIsymemBin());
+  } catch {
+    return false;
+  }
+})();
+
+describe.skipIf(!hasIsymem)("ISyMem × ISyMCP", () => {
   let tmp: string;
   let env: Record<string, string | undefined>;
 
@@ -524,6 +533,20 @@ describe("ISyMem × ISyMCP", () => {
       ),
     );
     expect(reads.every((r) => r.ok === true)).toBe(true);
+  });
+});
+
+describe("ISyMem × ISyMCP (sin binario)", () => {
+  let tmp: string;
+  let env: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "isymcp-memory-nobin-"));
+    env = isolatedEnv(tmp);
+  });
+
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true });
   });
 
   it("MEM-12: recuperación limpia frente a indisponibilidad del binario isymem", () => {

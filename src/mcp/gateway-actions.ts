@@ -78,7 +78,8 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256.",
   "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución.",
   "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva.",
-  "ask": "Buzón de preguntas asíncronas de agentes locales (isymcp ask --async): responder con el token de un solo uso del mensaje y despertar al agente."
+  "ask": "Buzón de preguntas asíncronas de agentes locales (isymcp ask --async): responder con el token de un solo uso del mensaje y despertar al agente.",
+  "compose": "Orquestación fail-closed de especificaciones Compose versionadas en ISyMem (compose.save, compose.dispatch, compose.list, compose.complete) con aprobación local del operador y reconciliación con evidencia."
 };
 
 /** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */

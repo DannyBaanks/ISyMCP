@@ -17,11 +17,13 @@ function asScan(root: string, items: PlanItem[]): ScanResult {
 }
 
 const base = mkdtempSync(join(tmpdir(), "disk-test-"));
+const outsideRoot = mkdtempSync(join(tmpdir(), "disk-test-outside-"));
 const roots = [base];
 const env = { CODEX_WEB_HTTP_HOME: join(base, "state"), ISYMCP_DISK_ROOTS: base };
 
 afterAll(() => {
   rmSync(base, { recursive: true, force: true });
+  rmSync(outsideRoot, { recursive: true, force: true });
 });
 
 function fixture(name: string, bytes: number): string {
@@ -194,6 +196,8 @@ describe("apply", () => {
   });
 
   test("denies a path outside the allowlist even if present in the plan", () => {
+    const outsideFile = join(outsideRoot, "keep.txt");
+    writeFileSync(outsideFile, "do-not-delete\n");
     const plan = {
       plan_id: "c".repeat(64),
       created_at: "",
@@ -201,7 +205,7 @@ describe("apply", () => {
       depth: 1,
       profile: "aggressive" as const,
       min_size: 0,
-      items: [{ path: "/etc/hostname", bytes: 1, kind: "unknown" as const, risk: "review" as const, reason: "", regenerate: null }],
+      items: [{ path: outsideFile, bytes: 1, kind: "unknown" as const, risk: "review" as const, reason: "", regenerate: null }],
       total_bytes: 1,
       by_risk: {},
       scan_truncated: false,
@@ -209,7 +213,7 @@ describe("apply", () => {
     };
     const receipt = applyPlan(plan, { confirm: true, env });
     expect(receipt.results[0]!.status).toBe("denied");
-    expect(existsSync("/etc/hostname")).toBe(true);
+    expect(existsSync(outsideFile)).toBe(true);
   });
 });
 

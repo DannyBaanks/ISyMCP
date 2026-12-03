@@ -16,7 +16,7 @@ test("launcher installer preserves original and refuses an unexpected launcher",
     cwd: process.cwd(), env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe",
   });
   expect(run().exitCode).toBe(0);
-  expect(readFileSync(launcher, "utf8")).toContain("isymcp-admin-work/src/isymcp.ts");
+  expect(readFileSync(launcher, "utf8")).toContain(join(process.cwd(), "src", "isymcp.ts"));
   const backup = readdirSync(bin).find((name) => name.startsWith("isymcp.before-admin-"));
   expect(backup).toBeDefined();
   expect(readFileSync(join(bin, backup!), "utf8")).toBe(original);
