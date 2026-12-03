@@ -688,7 +688,7 @@ function sessionInventory(session: CodexSession) {
     server: serverIdentity(),
     capabilities: capabilities(contract),
     source: "codex-web-http sessions",
-    sandbox: sandboxLabel(session),
+    sandbox: isAdminSession(session) ? "none (admin)" : sandboxLabel(session),
   });
 }
 

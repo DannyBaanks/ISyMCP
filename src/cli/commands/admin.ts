@@ -58,6 +58,20 @@ export const adminModule: CliModule = {
     console.log(`  ✓ admin encendido sin caducidad; sesión ${session.fp}`);
     console.log(`  Copia en ${CONNECTOR_NAME}:\n${MENTION}\nturn_token: ${session.token}\nUsa shell_exec para ejecutar en el host; para trabajos largos usa isymcp(action='shell.start') y consulta con shell.read.\nPara revocar: isymcp admin off`);
     if (!(await serverUp().catch(() => false))) startServer();
-    if (!tunnelState().ready) tunnel("connect");
+    // An already-running tunnel keeps its old MCP child even after source
+    // updates. Reload this alias on explicit activation, never start a second
+    // runtime when its status cannot be established.
+    const before = tunnelState();
+    if (before.running === null) {
+      throw new Error("admin quedó encendido, pero no se pudo determinar el estado del túnel; revisa isymcp tunnel status antes de reconectar");
+    }
+    if (before.running) {
+      console.log("  ↻ recargando el túnel de ISyMCP para cargar el modo admin");
+      tunnel("stop");
+      const stopped = tunnelState();
+      if (stopped.running !== false) throw new Error("admin quedó encendido, pero el túnel anterior no confirmó su cierre; revisa isymcp tunnel status");
+    }
+    tunnel("connect");
+    if (process.exitCode) throw new Error("admin quedó encendido, pero falló la conexión del túnel; revisa isymcp tunnel status");
   },
 };
