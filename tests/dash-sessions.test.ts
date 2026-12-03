@@ -232,7 +232,8 @@ describe("dash-sessions: compuerta y gateway", () => {
 const hasTmux = Bun.which("tmux") !== null && process.platform !== "win32" && typeof process.getuid === "function";
 describe.if(hasTmux)("dash-sessions: tmux real", () => {
   const dir = mkdtempSync(join(tmpdir(), "isymcp-dash-tmux-"));
-  const uid = process.getuid!();
+  // describe.if(false) igual ejecuta este cuerpo: nada que reviente en Windows aquí.
+  const uid = process.getuid?.() ?? 0;
   const sockDir = join(dir, `tmux-${uid}`);
   mkdirSync(sockDir, { mode: 0o700 });
   const sock = join(sockDir, "fake-dash");
