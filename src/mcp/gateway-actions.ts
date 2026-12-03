@@ -62,6 +62,7 @@ export const GLOSSARY_HEADER = {
 export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "errors": "Diagnóstico de fallos del bridge: catálogo de códigos (causa, remedio, quién lo arregla), explicación de un mensaje de error y últimos fallos reales de la máquina (tools, permisos denegados, salud del túnel).",
   "tui": "Orquestación y despliegue de consolas interactivas de agentes (agy, claude, opencode, openisy, isycode, codex, gemini, copilot, droid, kimi, crush, hermes, openclaw) en el escritorio local.",
+  "process": "Métricas de procesos de la máquina vía ISyTask (solo lectura, esquema versionado isytask.process-metrics/v1): top por CPU/memoria/E/S y detalle por PID con identidad (boot_id, pid, starttime).",
   "github": "Operaciones autenticadas con GitHub mediante el token PAT de Danny (DannyBaanks) almacenado en ISyMCP.",
   "monitor": "Coordinación asíncrona, colas de tareas con SQLite WAL y recibos criptográficos HMAC.",
   "media": "Análisis técnico y preparación de archivos de audio y video locales sin salir de la máquina.",
@@ -77,6 +78,22 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256.",
   "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución."
 };
+
+/** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */
+function registeredConsoles() {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { listConsoles } = require("../console-registry") as typeof import("../console-registry");
+    const { db, env } = openBridgeMonitorStack();
+    try {
+      return listConsoles(db, 50, env);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
 
 /** Entrada del CLI isymcp que las consolas usan para responder. */
 function isymcpCliEntry(): string {
@@ -410,6 +427,54 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
         result: { tmux_socket: socket, tmux_session: session, screen: res.screen },
         error: res.ok ? undefined : res.reason,
       };
+    },
+  },
+  {
+    name: "process.top",
+    family: "process",
+    aliases: ["processes", "process.list"],
+    glossary: {
+      "description": "Procesos que más consumen (ISyTask, esquema isytask.process-metrics/v1): CPU % de TODA la máquina, memoria privada residente, E/S de almacenamiento bytes/s, hilos, estado, pid/ppid e identidad (boot_id, pid, starttime). null + cpu_unknown/io_unknown = no medido (frío o no legible), distinto de 0. Sin argv, entorno ni rutas. Todas las consultas comparten un snapshot (caché ~2 s). console_id aparece solo si el registro verifica el vínculo; ver un proceso no da permiso para controlarlo. Solo lectura.",
+      "parameters": {
+        "sort": "'cpu' (defecto) | 'mem' | 'io' | 'pid'",
+        "limit": "number 1..100 (defecto 10)",
+        "min_cpu_pct": "number (opcional)",
+        "min_mem_bytes": "number (opcional)",
+        "min_io_bps": "number (opcional)",
+        "include_kernel": "boolean (opcional, defecto false)"
+      },
+      "example": { "action": "process.top", "arguments": { "sort": "cpu", "limit": 10 } }
+    },
+    handler: async (args) => {
+      const { processMetricsDisabled, processTop } = await import("../process-metrics");
+      if (processMetricsDisabled()) return { ok: false, result: null, error: "process_metrics_disabled (ISYMCP_DISABLE_PROCESS_METRICS=1)" };
+      try {
+        return { ok: true, result: await processTop(args, { consoles: registeredConsoles }) };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      }
+    },
+  },
+  {
+    name: "process.get",
+    family: "process",
+    glossary: {
+      "description": "Detalle de UN proceso por PID (mismo esquema que process.top). Pasa starttime_ticks/boot_id de una lectura anterior para exigir que sea el MISMO proceso: si el PID se recicló responde identity_mismatch. Solo lectura.",
+      "parameters": {
+        "pid": "number (obligatorio)",
+        "starttime_ticks": "number (opcional: identidad esperada)",
+        "boot_id": "string (opcional: identidad esperada)"
+      },
+      "example": { "action": "process.get", "arguments": { "pid": 1234 } }
+    },
+    handler: async (args) => {
+      const { processMetricsDisabled, processGet } = await import("../process-metrics");
+      if (processMetricsDisabled()) return { ok: false, result: null, error: "process_metrics_disabled (ISYMCP_DISABLE_PROCESS_METRICS=1)" };
+      try {
+        return { ok: true, result: await processGet(args, { consoles: registeredConsoles }) };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      }
     },
   },
   {
