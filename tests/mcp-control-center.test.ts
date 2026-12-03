@@ -208,17 +208,21 @@ it("embedded view initializes with host and reads data through MCP, without HTTP
   const script = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
   let onMessage: (event: any) => void;
   const messages: any[] = [];
+  const hostVariables: Record<string, string> = {};
+  const hostFonts: any[] = [];
   const parent = { postMessage: (message: any) => messages.push(message) };
   const context: any = {
     window: {
-      parent, location: { href: "https://sandbox.example/app" },
+      parent, location: { href: "about:srcdoc" },
       fetch: () => { throw new Error("unexpected HTTP request"); },
       addEventListener: (_: string, handler: any) => { onMessage = handler; },
     },
     document: {
       querySelectorAll: () => [],
       getElementById: () => ({ addEventListener() {}, textContent: "" }),
-      documentElement: { setAttribute() {} },
+      documentElement: { setAttribute() {}, style: { setProperty(key: string, value: string) { hostVariables[key] = value; } } },
+      createElement: () => ({}),
+      head: { appendChild(element: any) { hostFonts.push(element); } },
     },
     URL, Response, console, setTimeout: () => 1, clearTimeout() {},
   };
@@ -229,9 +233,10 @@ it("embedded view initializes with host and reads data through MCP, without HTTP
   // Unrelated frames cannot resolve the handshake.
   onMessage!({ source: {}, data: { jsonrpc: "2.0", id: init.id, result: {} } });
   expect(messages).toHaveLength(0);
-  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: init.id, result: { hostContext: { theme: "dark" } } } });
+  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: init.id, result: { hostContext: { theme: "dark", styles: { variables: { "--font-sans": "Host Sans" } } } } } });
   await Promise.resolve();
   expect(messages.shift().method).toBe("ui/notifications/initialized");
+  expect(hostVariables["--font-sans"]).toBe("Host Sans");
   const response = context.window.fetch("/api/control-center/tasks?limit=3");
   await Promise.resolve();
   const call = messages.shift();

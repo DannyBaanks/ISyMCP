@@ -1405,6 +1405,44 @@ ccApp.start();
 
 `;
 
+// The embedded app follows the host's typography and a neutral palette.
+// Keep the standalone operator panel's existing styling independent.
+function neutralizeControlCenterColors(source: string): string {
+  return source.replace(/#([0-9a-f]{6}|[0-9a-f]{3})\b/gi, (_, hex: string) => {
+    const full = hex.length === 3 ? hex.split("").map(c => c + c).join("") : hex;
+    const rgb = [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16));
+    const gray = Math.round(rgb[0]! * .2126 + rgb[1]! * .7152 + rgb[2]! * .0722);
+    return "#" + gray.toString(16).padStart(2, "0").repeat(3);
+  }).replace(/rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/g, (_, r, g, b, alpha) => {
+    const gray = Math.round(Number(r) * .2126 + Number(g) * .7152 + Number(b) * .0722);
+    return `rgba(${gray}, ${gray}, ${gray}, ${alpha})`;
+  });
+}
+
+function renderNativeControlCenterView(): string {
+  let view = neutralizeControlCenterColors(renderControlCenterView()).replaceAll("var(--mono)", "var(--sans)")
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "")
+    .replace("Dashboard</button>", "Inicio</button>")
+    .replace("Ejecución Rápida de Comandos CLI (1-Click)", "Accesos rápidos")
+    .replace("Ver Consola Terminal Completa ›", "Abrir consola")
+    .replace("Lanza comandos de diagnóstico y operación directamente en el host sin abrir una terminal externa:", "Comandos de ISyMCP.")
+    .replace("Métricas de Cola (SQLite WAL)", "Actividad")
+    .replace(/<div class="cc-card">\s*<h3>Integración ChatGPT Oficial<\/h3>[\s\S]*?<\/div>/, '<div class="cc-card"><h3>Conexión con ChatGPT</h3><p>ISyMCP conecta las herramientas de tu equipo con esta conversación.</p><p>Consulta métricas, explora el catálogo y revisa tus tareas.</p></div>')
+    .replace("Monitor & Tareas", "Monitor y tareas")
+    .replace("AGY TUI Spawn", "Consolas")
+    .replace("GitHub Suite", "GitHub");
+  const navigation = view.match(/<nav class="cc-subnav">[\s\S]*?<\/nav>/)?.[0] || "";
+  view = view.replace(navigation, "").replace('<main class="cc-content">', `<aside class="cc-sidebar" aria-label="ISyMCP">
+    <div class="cc-sidebar-title">ISyMCP</div>
+    <button class="active" data-view="cc-dashboard" onclick="ccNavToTab('cc-dashboard')">Inicio</button>
+    <div class="cc-sidebar-label">Tu equipo</div>
+    <button data-view="cc-catalog" onclick="ccNavToTab('cc-catalog')">Herramientas</button>
+    <button data-view="cc-monitor" onclick="ccNavToTab('cc-monitor')">Actividad</button>
+    <button data-view="cc-tui" onclick="ccNavToTab('cc-tui')">Consolas</button>
+  </aside><main class="cc-content"><header class="cc-page-title"><h1>ISyMCP</h1><p>Herramientas y actividad de tu equipo.</p></header>${navigation}`);
+  return view;
+}
+
 export function renderControlCenterEmbeddedHtml(options: { bridgeOrigin?: string } = {}): string {
   const origin = options.bridgeOrigin || "";
   return `<!doctype html>
@@ -1415,18 +1453,20 @@ export function renderControlCenterEmbeddedHtml(options: { bridgeOrigin?: string
   <title>ISyMCP Control Center — OpenAI Apps SDK View</title>
   <style>
 :root {
-  --bg: #090b0a;
-  --panel: #101412;
-  --line: #1d2420;
-  --ink: #d9e4dc;
-  --mute: #6f8076;
-  --ok: #7cff9b;
-  --warn: #ffcc66;
-  --bad: #ff6b6b;
-  --idle: #5b6b62;
-  --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --sans: Inter, "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+  --bg: var(--color-background-primary, #0a0a0a);
+  --panel: var(--color-background-secondary, #171717);
+  --line: var(--color-border-primary, #303030);
+  --ink: var(--color-text-primary, #ececec);
+  --mute: var(--color-text-secondary, #a3a3a3);
+  --ok: var(--ink);
+  --warn: var(--ink);
+  --bad: var(--ink);
+  --idle: var(--mute);
+  --sans: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+  --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
+:root[data-theme="light"] { color-scheme: light; --bg: var(--color-background-primary, #fff); --panel: var(--color-background-secondary, #f5f5f5); --line: var(--color-border-primary, #e5e5e5); --ink: var(--color-text-primary, #171717); --mute: var(--color-text-secondary, #666); }
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -1434,55 +1474,52 @@ body {
   background: var(--bg);
   color: var(--ink);
   font: 14px/1.45 var(--sans);
-  background-image: linear-gradient(rgba(124,255,155,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(124,255,155,.035) 1px, transparent 1px);
-  background-size: 28px 28px;
   min-height: 100vh;
 }
-.btn {
-  background: #141b17;
-  color: var(--ink);
-  border: 1px solid var(--line);
-  padding: 7px 14px;
-  border-radius: 8px;
-  font: 600 12px var(--mono);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.btn:hover {
-  background: #1a241f;
-  border-color: rgba(124,255,155,.3);
-}
-.btn-go {
-  background: rgba(124,255,155,.12);
-  color: var(--ok);
-  border-color: rgba(124,255,155,.35);
-}
-.btn-go:hover {
-  background: rgba(124,255,155,.22);
-}
-.btn-stop {
-  background: rgba(255,107,107,.12);
-  color: var(--bad);
-  border-color: rgba(255,107,107,.35);
-}
-.btn-sm {
-  padding: 4px 8px;
-  font-size: 11px;
-}
-.toasts {
-  position: fixed;
-  bottom: 20px;
-  right: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  z-index: 9999;
-}
-${CONTROL_CENTER_STYLE}
+${neutralizeControlCenterColors(CONTROL_CENTER_STYLE).replaceAll("var(--mono)", "var(--sans)")}
+body { font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+.cc-root { min-height: 100vh; display: grid; grid-template-columns: 240px minmax(0, 1fr); }
+.cc-sidebar { padding: 24px 12px; border-right: 1px solid var(--line); }
+.cc-sidebar-title { padding: 0 12px 28px; font-weight: 600; font-size: 16px; }
+.cc-sidebar-label { padding: 32px 12px 12px; color: var(--mute); font-size: 13px; }
+.cc-sidebar button { display: block; width: 100%; padding: 10px 12px; margin-bottom: 4px; text-align: left; background: transparent; border: 0; border-radius: 10px; color: var(--ink); font: 14px var(--sans); cursor: pointer; }
+.cc-sidebar button.active, .cc-sidebar button:hover { background: var(--panel); }
+.cc-subnav { background: var(--bg); padding: 0 0 28px; gap: 4px; border-bottom: 0; margin-bottom: 16px; }
+.cc-subnav button { font: 500 14px/1.4 var(--sans); padding: 9px 13px; border-radius: 999px; }
+.cc-subnav button.active, .cc-item-btn.selected { background: var(--panel); border-color: transparent; color: var(--ink); }
+.cc-content { max-width: 1248px; padding: 32px 48px; min-width: 0; }
+.cc-page-title { margin-bottom: 32px; }
+.cc-page-title h1 { margin: 0 0 6px; font: 600 28px/1.3 var(--sans); letter-spacing: -.025em; }
+.cc-page-title p { margin: 0; color: var(--mute); }
+.cc-grid { gap: 32px; margin-bottom: 32px; }
+#cc-health-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); padding-bottom: 24px; border-bottom: 1px solid var(--line); }
+.cc-card { background: transparent; border: 0; border-radius: 0; padding: 16px 0; }
+.cc-card h3 { font: 600 16px/1.5 var(--sans); letter-spacing: normal; color: var(--ink); }
+.cc-card p { font-size: 14px; line-height: 1.6; }
+.cc-stat { font: 600 26px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
+.btn, .cc-chip-btn { background: transparent; border: 1px solid var(--line); border-radius: var(--border-radius-md, 10px); padding: 9px 14px; color: var(--ink); font: 500 14px/1.4 var(--sans); cursor: pointer; }
+.btn:hover, .cc-chip-btn:hover, .cc-cmd-btn:hover { background: var(--color-background-tertiary, #262626); border-color: var(--line); transform: none; }
+.btn-sm { font-size: 13px; padding: 6px 10px; }
+.cc-input, .cc-select, .cc-textarea, .cc-item-list, .cc-cmd-btn { background: var(--bg); color: var(--ink); border-color: var(--line); border-radius: 10px; font-family: var(--sans); }
+.cc-form-group label, .cc-cmd-btn .cmd-title, .cc-cmd-btn.danger .cmd-title, .cc-cmd-btn.warn .cmd-title { color: var(--ink); font-family: var(--sans); }
+.cc-output, .cc-terminal-output { background: var(--bg); color: var(--ink); border-color: var(--line); box-shadow: none; font-family: var(--mono); }
+.cc-badge { background: var(--bg) !important; border-color: var(--line) !important; color: var(--ink) !important; font: 500 12px var(--sans); letter-spacing: normal; text-transform: none; }
+.cc-table { font: 14px/1.5 var(--sans); }
+.cc-table th { background: var(--bg); }
+.cc-category-title { color: var(--ink); border-color: var(--line); font: 600 15px var(--sans); }
+.cc-warn-box, .cc-cmd-btn.danger, .cc-cmd-btn.warn { background: var(--bg); color: var(--ink); border-color: var(--line); }
+.cc-check-label, a { color: var(--ink); }
+.cc-check-label input { accent-color: var(--ink); }
+.cc-root [style*="color:"] { color: var(--ink) !important; }
+.cc-root button:focus-visible, .cc-root input:focus-visible, .cc-root select:focus-visible, .cc-root textarea:focus-visible, a:focus-visible { outline: 2px solid var(--color-ring-primary, #a3a3a3); outline-offset: 3px; }
+.toasts { position: fixed; bottom: 20px; right: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
+@media (max-width: 800px) { .cc-root { display: block; } .cc-sidebar { display: none; } #cc-health-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .cc-content { padding: 24px 20px; } .cc-subnav { padding: 10px 12px; } .cc-card { padding: 12px 0; } .cc-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
   </style>
 </head>
 <body>
-  ${renderControlCenterView()}
+  ${renderNativeControlCenterView()}
   <div class="toasts"></div>
   <script>
     window.ISYMCP_BRIDGE_ORIGIN = ${JSON.stringify(origin)};
@@ -1507,6 +1544,15 @@ ${CONTROL_CENTER_STYLE}
     }
     function ccHostTheme(context) {
       if (context?.theme) document.documentElement.setAttribute('data-theme', context.theme);
+      for (const [key, value] of Object.entries(context?.styles?.variables || {})) {
+        if (key.startsWith('--') && typeof value === 'string') document.documentElement.style.setProperty(key, value);
+      }
+      const fontCss = context?.styles?.css?.fonts;
+      if (fontCss) {
+        let style = document.getElementById('cc-host-fonts');
+        if (!style) { style = document.createElement('style'); style.id = 'cc-host-fonts'; document.head.appendChild(style); }
+        style.textContent = fontCss;
+      }
     }
     window.addEventListener('message', (event) => {
       if (event.source !== window.parent) return;
@@ -1525,7 +1571,8 @@ ${CONTROL_CENTER_STYLE}
       }
     });
     window.fetch = async (input, init = {}) => {
-      const url = new URL(typeof input === 'string' ? input : input.url, window.location.href);
+      const base = /^https?:/.test(window.location.href) ? window.location.href : 'https://isymcp.invalid/';
+      const url = new URL(typeof input === 'string' ? input : input.url, base);
       if (!url.pathname.startsWith('/api/control-center/')) return ccNativeFetch(input, init);
       await ccReady;
       const routes = {
@@ -1544,7 +1591,12 @@ ${CONTROL_CENTER_STYLE}
       const body = url.pathname.endsWith('/tasks') ? JSON.stringify({ ok: true, tasks: JSON.parse(text) }) : text;
       return new Response(body, { status: 200 });
     };
-    ${CONTROL_CENTER_SCRIPT}
+    ${neutralizeControlCenterColors(CONTROL_CENTER_SCRIPT).replaceAll("var(--mono)", "var(--sans)")}
+    document.querySelectorAll('.cc-subnav button').forEach(button => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('.cc-sidebar button').forEach(item => item.classList.toggle('active', item.dataset.view === button.dataset.target));
+      });
+    });
     ccRpc('ui/initialize', {
       protocolVersion: '2026-01-26',
       appInfo: { name: 'ISyMCP Control Center', version: '1.0.0' },

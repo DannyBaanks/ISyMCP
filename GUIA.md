@@ -1420,3 +1420,14 @@ del puente MCP del host. Las acciones que modifican el equipo siguen disponibles
 desde el chat o el panel local; la vista embebida devuelve un mensaje explícito
 para esas acciones y no intenta llamar rutas HTTP relativas de ChatGPT.
 El panel local conserva su conexión HTTP habitual.
+
+### Apariencia integrada con ChatGPT
+
+La vista embebida usa fondo neutro, navegación lateral, pestañas redondeadas y
+secciones abiertas. Recibe la tipografía, el tema y las variables visuales del
+host por MCP Apps (`styles.variables`, `styles.css.fonts`); si el host no los
+entrega, usa una fuente sans serif del sistema.
+
+Para ver una actualización visual, cierra y vuelve a abrir ISyMCP en ChatGPT;
+si conserva la vista anterior, recarga la página. No cambian los nombres ni los
+contratos de las herramientas con este ajuste visual.
