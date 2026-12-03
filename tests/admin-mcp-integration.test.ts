@@ -9,7 +9,7 @@ test("MCP admin session executes and applies a native patch outside its initial 
   const workspace = mkdtempSync(join(tmpdir(), "isymcp-admin-mcp-ws-"));
   const outside = mkdtempSync(join(tmpdir(), "isymcp-admin-mcp-out-"));
   process.env.CODEX_WEB_HTTP_HOME = home;
-  const session = mintSession(workspace, { label: "isymcp-admin", writable: true, ttlHours: 0 });
+  const session = mintSession(workspace, { label: "isymcp-admin", writable: true, ttlHours: 0, admin: true });
   async function call(name: string, args: Record<string, unknown>): Promise<Record<string, any>> {
     const proc = Bun.spawn([process.execPath, "--preload", "./tests/fixtures/admin-mcp-preload.ts", "src/mcp/main.ts", "--contract", "native"], {
       cwd: process.cwd(), env: { ...process.env, CODEX_WEB_HTTP_HOME: home }, stdin: "pipe", stdout: "pipe", stderr: "pipe",

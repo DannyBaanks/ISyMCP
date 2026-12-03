@@ -1304,3 +1304,31 @@ Para un comando largo, GPT llama `isymcp(action="shell.start", arguments={"comma
 | `exited` | Terminó; `exit_code` contiene su resultado. |
 | `unknown` | El proceso ya no se identifica y no dejó código de salida; inspecciona sus registros. |
 
+## Ver los tokens admin
+
+```bash
+isymcp admin token
+```
+
+Imprime cada token admin vivo (el de `admin on` y el de `admin dot`) con el texto listo para pegar en ChatGPT. Los tokens no caducan; trátalos como una contraseña. `isymcp admin on` reutiliza el token vivo en vez de crear uno nuevo cada vez.
+
+## Admin persistente para ChatGPT Dot
+
+```bash
+isymcp admin dot          # = isymcp admin dot on
+isymcp admin dot status
+isymcp admin dot off
+```
+
+**Regla:** `dot` deja admin encendido también después de reiniciar la PC, con un token fijo para Dot. Si la marca root no existe, pide sudo una vez. Crea el token `isymcp-admin-dot` (o reutiliza el que ya hay), instala y habilita el servicio de usuario `~/.config/systemd/user/isymcp-dot.service` y recarga el túnel. Ese servicio corre `isymcp admin dot watch`, que cada 60 s levanta el server o el túnel si se cayeron. Nunca escala: sin la marca root no levanta nada. Con linger activo (`loginctl show-user $USER -p Linger`) arranca al encender, sin iniciar sesión.
+
+Pega el bloque que imprime en las instrucciones o la memoria de Dot. Para verlo otra vez: `isymcp admin token`.
+
+`dot off` deshabilita el servicio y revoca el token de dot; admin queda como esté. `isymcp admin off` apaga **todo**: marca root, tokens admin y dot, y el servicio.
+
+Bitácora del vigilante: `journalctl --user -u isymcp-dot -f`.
+
+## Túneles duplicados
+
+Si otro `tunnel-client` con el mismo perfil sigue vivo (por ejemplo, lanzado a mano en otro tmux), ChatGPT reparte las llamadas entre los dos backends y el viejo no conoce admin. `admin on` y `admin dot` lo detectan al recargar el túnel y preguntan antes de cerrarlo; si respondes que no, no abren un duplicado. `isymcp tunnel doctor` muestra qué checkout sirve cada túnel y marca como propietario el que corre el código de esta CLI. El vigilante de dot solo avisa: nunca cierra procesos.
+

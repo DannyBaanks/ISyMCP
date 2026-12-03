@@ -54,3 +54,14 @@ describe("detached admin jobs", () => {
     expect(readAdminJob(job.id, res.stdout.next).stdout.text).toBe("😀");
   });
 });
+
+describe("reserved admin labels", () => {
+  test("only isymcp admin can mint isymcp-admin* sessions", async () => {
+    const { mintSession } = await import("../src/codex-sessions");
+    for (const label of ["isymcp-admin", "isymcp-admin-dot", "ISYMCP-ADMIN-x"]) {
+      expect(() => mintSession(testHome, { label })).toThrow(/reservada/);
+    }
+    expect(mintSession(testHome, { label: "isymcp-admin", admin: true, ttlHours: 0 }).label).toBe("isymcp-admin");
+    expect(mintSession(testHome, { label: "isymcp-administrador-de-algo-mas" }).label).toBe("isymcp-administrador-de-algo-mas");
+  });
+});

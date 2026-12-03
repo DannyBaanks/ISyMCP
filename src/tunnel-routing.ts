@@ -9,6 +9,18 @@ export interface TunnelProcess {
   ageSeconds: number;
   /** Perfil con el que corre (`--profile`), si se puede leer. */
   profile?: string;
+  /** Checkout cuyo `src/mcp/main.ts` sirve este túnel (hijo directo), si se puede leer. */
+  backendRoot?: string;
+}
+
+/** Checkout de ISyMCP que sirve un tunnel-client: su hijo `bun run <root>/src/mcp/main.ts`
+ * (directo o vía el lanzador isymcp-mcp, que hace exec). null si no se puede leer. */
+export function backendRootOf(cmdline: string): string | null {
+  for (const arg of cmdline.split("\0")) {
+    const m = /^(.*)\/src\/mcp\/main\.ts$/.exec(arg);
+    if (m) return m[1]!;
+  }
+  return null;
 }
 
 /** Un solo resolutor del binario gestionado. ISYMCP_TUNNEL_CLIENT_BIN permite
@@ -42,11 +54,18 @@ export function liveTunnelProcesses(procRoot = "/proc"): TunnelProcess[] {
   if (!existsSync(procRoot)) return [];
   const uptimeSeconds = Number((readFileSync(join(procRoot, "uptime"), "utf8").split(" ")[0] ?? "0").trim());
   const out: TunnelProcess[] = [];
+  const backends = new Map<number, string>();
   for (const entry of readdirSync(procRoot)) {
     if (!/^\d+$/.test(entry)) continue;
     let cmdline: string;
     try {
-      cmdline = readFileSync(join(procRoot, entry, "cmdline"), "utf8").replaceAll("\0", " ").trim();
+      const raw = readFileSync(join(procRoot, entry, "cmdline"), "utf8");
+      const root = raw.includes("/src/mcp/main.ts") ? backendRootOf(raw) : null;
+      if (root) {
+        const stat = readFileSync(join(procRoot, entry, "stat"), "utf8");
+        backends.set(Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] ?? "0"), root);
+      }
+      cmdline = raw.replaceAll("\0", " ").trim();
     } catch {
       continue;
     }
@@ -68,6 +87,10 @@ export function liveTunnelProcesses(procRoot = "/proc"): TunnelProcess[] {
     const profile = /--profile\s+(\S+)/.exec(cmdline)?.[1];
     out.push({ pid: Number(entry), ppid, ageSeconds, ...(profile ? { profile } : {}) });
   }
+  for (const p of out) {
+    const root = backends.get(p.pid);
+    if (root) p.backendRoot = root;
+  }
   return out.sort((a, b) => b.ageSeconds - a.ageSeconds);
 }
 
@@ -78,8 +101,13 @@ export function liveTunnelProcesses(procRoot = "/proc"): TunnelProcess[] {
  * como duplicados los arrancados después. No decide por nombre de modelo ni por antigüedad de la
  * sesión tmux: solo por orden real de arranque, que es lo único verificable.
  */
-export function splitTunnelOwnership(processes: TunnelProcess[]): { keep: TunnelProcess[]; duplicates: TunnelProcess[] } {
+export function splitTunnelOwnership(processes: TunnelProcess[], currentRoot?: string): { keep: TunnelProcess[]; duplicates: TunnelProcess[] } {
   if (processes.length <= 1) return { keep: [...processes], duplicates: [] };
+  // El más antiguo puede servir código viejo (visto 2026-12-02: un túnel lanzado a mano en otro tmux
+  // servía ISyMCP sin admin y el nuevo, con admin, quedó como "duplicado"). Si exactamente uno sirve el
+  // checkout de esta CLI, ése es el legítimo.
+  const current = currentRoot ? processes.filter((p) => p.backendRoot === currentRoot) : [];
+  if (current.length === 1) return { keep: current, duplicates: processes.filter((p) => p !== current[0]) };
   // Ordenar aquí y no confiar en el llamador: la decisión de a quién matar no puede depender del
   // orden en que /proc devolvió los PIDs.
   const ordered = [...processes].sort((a, b) => b.ageSeconds - a.ageSeconds || a.pid - b.pid);

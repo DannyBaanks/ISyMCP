@@ -68,10 +68,10 @@ assertExclusiveTunnel(JSON.parse(inventory.stdout.toString()), alias, tunnelId);
 // `isymcp tunnel doctor` (que sí muestra el comando exacto, ya verificado).
 const local = liveTunnelProcesses();
 if (local.length > 1) {
-  const { keep, duplicates } = splitTunnelOwnership(local);
+  const { keep, duplicates } = splitTunnelOwnership(local, join(import.meta.dir, ".."));
   console.error(
     `aviso: ${local.length} tunnel-client vivos sobre el mismo tunnel_id.\n` +
-    `  se conserva el más antiguo: pid ${keep[0]!.pid} (${Math.round(keep[0]!.ageSeconds / 3600)} h)\n` +
+    `  se conserva: pid ${keep[0]!.pid} (${Math.round(keep[0]!.ageSeconds / 3600)} h)\n` +
     `  duplicado(s): ${duplicates.map((p) => `pid ${p.pid} (${Math.round(p.ageSeconds / 3600)} h)`).join(", ")}\n` +
     `  revisa con: isymcp tunnel doctor`,
   );

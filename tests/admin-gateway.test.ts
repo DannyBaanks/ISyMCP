@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let enabled = false;
-mock.module("../src/admin/state", () => ({ adminEnabled: () => enabled }));
+// Keep every real export: bun's module mocks are process-wide, and a partial mock broke
+// later test files that import adminMarker/isAdminLabel ("Export named ... not found").
+const realState = { ...(await import("../src/admin/state")) };
+mock.module("../src/admin/state", () => ({ ...realState, adminEnabled: () => enabled }));
 process.env.CODEX_WEB_HTTP_HOME = mkdtempSync(join(tmpdir(), "isymcp-admin-gateway-"));
 process.env.NODE_ENV = "test";
 const { dispatchIsyMcpAction } = await import("../src/mcp/gateway");

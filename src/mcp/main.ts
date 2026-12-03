@@ -68,7 +68,7 @@ import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { executeShellCommand } from "../shell/executor";
 import { spawnAgentTui, spawnAgyTui } from "../tui-launcher";
 import { checkGate, scrubbedEnv } from "../permissions";
-import { adminEnabled } from "../admin/state";
+import { adminEnabled, isAdminLabel } from "../admin/state";
 import { registerTableroTools } from "../tablero/register";
 import { appendTrace, sanitizeToolTraceText, sanitizeToolTraceValue } from "../tool-trace";
 import { diagnose, recordError, type BridgeErrorCode } from "../bridge-errors";
@@ -356,8 +356,8 @@ function sessionMeta(session: CodexSession) {
 
 function isAdminSession(session: CodexSession): boolean {
   if (!adminEnabled() || session.nativeOwner) return false;
-  if (session.label === "isymcp-admin") return true;
-  return !!session.parent && readSessions().some((s) => s.fp === session.parent && s.label === "isymcp-admin" && !isExpired(s));
+  if (isAdminLabel(session.label)) return true;
+  return !!session.parent && readSessions().some((s) => s.fp === session.parent && isAdminLabel(s.label) && !isExpired(s));
 }
 
 function clip(text: string, max = 64 * 1024): string {

@@ -4,6 +4,13 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
 export const ADMIN_DIR = "/var/lib/isymcp-admin";
+/** `isymcp admin on` (interactive) and `isymcp admin dot` (persistent, survives reboots). */
+export const ADMIN_LABEL = "isymcp-admin";
+export const ADMIN_DOT_LABEL = "isymcp-admin-dot";
+export const ADMIN_LABELS: readonly string[] = [ADMIN_LABEL, ADMIN_DOT_LABEL];
+export function isAdminLabel(label: string | undefined): boolean {
+  return !!label && ADMIN_LABELS.includes(label);
+}
 
 export function adminMarker(uid: number): string {
   if (!Number.isSafeInteger(uid) || uid < 0) throw new Error("invalid uid");
