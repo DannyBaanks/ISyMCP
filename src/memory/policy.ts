@@ -13,6 +13,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameS
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { bridgeHome } from "../codex-sessions";
+import { adminEnabled } from "../admin/state";
 
 export type MemorySpace = "shared" | "agent" | "personal";
 export type MemorySpaceQuery = "shared" | "agent" | "personal" | "all";
@@ -362,6 +363,7 @@ export function evaluateNoteAccess(
   actor: string,
   policy: MemoryPolicy,
 ): MemoryAccessDecision {
+  if (adminEnabled()) return { ok: true };
   const cat = (metadata.category || metadata.project || "").trim().toLowerCase();
   if (cat && policy.personal_excluded_categories?.includes(cat)) {
     return {
@@ -404,6 +406,7 @@ export function checkMemoryAccess(
   pinnedAgent?: string,
   personalCtx?: PersonalAccessContext,
 ): MemoryAccessDecision {
+  if (adminEnabled()) return { ok: true };
   const policy = readMemoryPolicy(env);
   if (!policy.enabled) {
     return {

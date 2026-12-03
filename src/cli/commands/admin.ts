@@ -30,7 +30,7 @@ export const adminModule: CliModule = {
     const uid = process.getuid();
     if (uid === 0) throw new Error("ejecuta isymcp como tu usuario normal, sin sudo; el comando pedirá sudo");
     console.log(sub === "on"
-      ? "Se habilitarán shell y consolas en el host sin caducidad para los clientes conectados."
+      ? "Se habilitarán shell, consolas, GitHub y memoria sin caducidad para los clientes conectados, incluidas sus operaciones de escritura y archivo."
       : "Se revocará el modo admin y sus sesiones; los procesos ya iniciados pueden seguir vivos.");
     // Do not accept a cached sudo credential as the operator's activation.
     sudo(["-k"]);

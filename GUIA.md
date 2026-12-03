@@ -1270,7 +1270,7 @@ isymcp-hub connect  # o el MCP isymcp-hub ya conectado en la TUI
 isymcp admin on
 ```
 
-Regla: el modo concede acceso amplio al usuario del proceso a **todos los clientes conectados** hasta `isymcp admin off`. La contraseña sudo autoriza la activación; los comandos de GPT no corren como root automáticamente. La configuración local de sudo determina si se solicita contraseña.
+Regla: el modo concede acceso amplio al usuario del proceso a **todos los clientes conectados** hasta `isymcp admin off`, incluidas operaciones de GitHub y de lectura, escritura y archivo de memoria normalmente restringidas. La contraseña sudo autoriza la activación; los comandos de GPT no corren como root automáticamente. La configuración local de sudo determina si se solicita contraseña.
 
 `isymcp admin on` exige una terminal interactiva y pide sudo. Genera un `turn_token` sin vencimiento: cópialo junto con el prompt que muestra y guárdalo como una credencial. Al activar, recarga el túnel de ISyMCP para que su proceso use el código nuevo; esto interrumpe brevemente las llamadas en curso. NO PROBADO con sudo real: el operador debe introducir su contraseña. En una ejecución sin terminal, la salida comprobada es:
 
