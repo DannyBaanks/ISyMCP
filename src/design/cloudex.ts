@@ -3,12 +3,15 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { scrubbedEnv } from "../permissions";
 import { appendTrace } from "../tool-trace";
 
 const actions = ["guide", "audit", "direction", "component", "motion", "platform", "product", "compare", "verify"] as const;
+const axes = ["functionality", "implementation", "usability", "accessibility", "identity", "originality", "performance", "intent"] as const;
 const shortText = z.string().trim().min(1).max(240);
 const alternative = z.strictObject({
   name: shortText, layout: shortText, navigation: shortText, hierarchy: shortText, interaction: shortText,
@@ -25,7 +28,7 @@ const input = z.strictObject({
   }).optional(),
   alternatives: z.array(alternative).min(2).max(4).optional().describe("Opciones estructurales para compare"),
   evidence_id: shortText.optional().describe("ID publicado por el laboratorio de evidencia"),
-  observations: z.array(z.strictObject({ axis: shortText, observation: shortText })).max(16).optional(),
+  observations: z.array(z.strictObject({ axis: z.enum(axes), observation: shortText })).max(16).optional(),
 });
 const output = z.looseObject({
   schema_version: z.literal("cloudex-design/1"),
@@ -34,11 +37,16 @@ const output = z.looseObject({
   action: z.enum(actions),
 });
 
+function checkoutRoot(): string {
+  return process.env.ISYMCP_CLOUDEX_ROOT || join(homedir(), "Development", "ISyCo");
+}
+
 function query(args: z.infer<typeof input>, signal: AbortSignal): Promise<z.infer<typeof output>> {
-  const root = process.env.ISYMCP_CLOUDEX_ROOT || join(homedir(), "Development", "ISyCo");
+  const root = checkoutRoot();
   const entry = join(root, "docs", "design", "cloudex", "query.py");
   return new Promise((resolve, reject) => {
     const child = execFile("python3", ["-I", "-B", entry], {
+      env: scrubbedEnv(process.env),
       cwd: root, signal, timeout: 12_000, maxBuffer: 512 * 1024, encoding: "utf8",
     }, (error, stdout, stderr) => {
       if (error) {
@@ -62,11 +70,23 @@ function query(args: z.infer<typeof input>, signal: AbortSignal): Promise<z.infe
 }
 
 export function registerCloudexDesign(server: McpServer): void {
+  for (const kind of ["request", "response"] as const) {
+    const uri = `cloudex://contracts/${kind}-v1`;
+    server.registerResource(`cloudex-${kind}-v1`, uri, {
+      title: `CLOUDEX_DESIGN v1 · ${kind}`, mimeType: "application/schema+json",
+      description: "Contrato JSON Schema completo con las restricciones específicas de cada acción.",
+    }, async () => {
+      const path = join(checkoutRoot(), "docs", "design", "cloudex", "contracts", `${kind}-v1.schema.json`);
+      const schema = await readFile(path, "utf8");
+      return { contents: [{ uri, mimeType: "application/schema+json", text: schema }] };
+    });
+  }
   server.registerTool("cloudex_design", {
     title: "CLOUDEX_DESIGN",
     description: "Consulta de diseño Claude × Codex para cualquier agente. Empieza con guide y context.task. " +
       "direction propone composiciones, compare contrasta alternativas, component y motion diseñan comportamiento, " +
       "platform adapta al entorno, product presenta repositorios, audit y verify califican la evidencia disponible. " +
+      "Consulta los esquemas completos en cloudex://contracts/request-v1 y cloudex://contracts/response-v1. " +
       "Respuesta JSON versionada, de solo contexto. Las referencias ISyMem se consultan mediante memory_show.",
     inputSchema: input,
     outputSchema: output,
