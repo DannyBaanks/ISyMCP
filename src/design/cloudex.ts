@@ -14,6 +14,7 @@ const alternative = z.strictObject({
   name: shortText, layout: shortText, navigation: shortText, hierarchy: shortText, interaction: shortText,
 });
 const input = z.strictObject({
+  schema_version: z.literal("cloudex-design/1").optional().describe("Versión del contrato (por defecto cloudex-design/1)"),
   action: z.enum(actions),
   topic: shortText.optional().describe("Identificador exacto de una ficha del playbook para guide"),
   context: z.strictObject({
@@ -37,7 +38,7 @@ function query(args: z.infer<typeof input>, signal: AbortSignal): Promise<z.infe
   const root = process.env.ISYMCP_CLOUDEX_ROOT || join(homedir(), "Development", "ISyCo");
   const entry = join(root, "docs", "design", "cloudex", "query.py");
   return new Promise((resolve, reject) => {
-    const child = execFile("python3", ["-I", entry], {
+    const child = execFile("python3", ["-I", "-B", entry], {
       cwd: root, signal, timeout: 12_000, maxBuffer: 512 * 1024, encoding: "utf8",
     }, (error, stdout, stderr) => {
       if (error) {

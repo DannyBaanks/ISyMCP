@@ -50,6 +50,7 @@ print(json.dumps(dict(schema_version="cloudex-design/1", action=q["action"], aut
     expect(ok.isError).toBeFalsy();
     expect(ok.structuredContent).toMatchObject({ action: "guide", auto_execute: false, authority: "CONTEXT_ONLY" });
     expect(ok.content).toEqual([{ type: "text", text: JSON.stringify(ok.structuredContent) }]);
+    expect((await call({ action: "guide", schema_version: "cloudex-design/2" })).isError).toBe(true);
     expect((await call({ action: "guide", worktree: "/some/path" })).isError).toBe(true);
     expect((await call({ action: "guide", context: { command: "anything" } })).isError).toBe(true);
     expect((await call({ action: "guide", topic: "reject" })).isError).toBe(true);
@@ -65,7 +66,7 @@ test.skipIf(!existsSync(join(root, entry)))("real guide and verification over st
   await withServer(root, async client => {
     for (const action of ["guide", "verify"]) {
       const result = await client.callTool({ name: "cloudex_design", arguments: {
-        action, context: { platform: "web", task: "Keyboard navigation in a long results list" },
+        schema_version: "cloudex-design/1", action, context: { platform: "web", task: "Keyboard navigation in a long results list" },
       }});
       expect(result.isError).toBeFalsy();
       expect(result.structuredContent).toMatchObject({ action, authority: "CONTEXT_ONLY", auto_execute: false });
