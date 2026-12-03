@@ -38,6 +38,10 @@ test("MCP admin session executes and applies a native patch outside its initial 
   expect(exec.executed).toBe(true);
   expect(exec.sandbox).toBe("none");
   expect(exec.stdout.trim()).toBe(outside);
+  const noisy = await call("codex_exec", { command: ["python3", "-c", "import sys; sys.stderr.write('x' * 262144); print('done')"] });
+  expect(noisy.executed).toBe(true);
+  expect(noisy.exit_code).toBe(0);
+  expect(noisy.stdout.trim()).toBe("done");
   const inventory = await call("codex_tool_inventory", {});
   expect(inventory.sandbox).toBe("none (admin)");
   const target = join(outside, "result.txt");

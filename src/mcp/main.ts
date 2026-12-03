@@ -465,11 +465,13 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
       stopSandboxPlan(launch);
       proc.kill();
     }, execTimeoutMs);
-    const stdout = await new Response(proc.stdout).text();
+    // Drain both pipes concurrently: waiting for stdout EOF before reading
+    // stderr can deadlock a child that fills its stderr pipe.
+    const stdoutPromise = new Response(proc.stdout).text();
+    const stderrPromise = new Response(proc.stderr).text();
+    const [stdout, stderr, exitCode] = await Promise.all([stdoutPromise, stderrPromise, proc.exited]);
     trace("exec.stdout", { len: stdout.length });
-    const stderr = await new Response(proc.stderr).text();
     trace("exec.stderr", { len: stderr.length });
-    const exitCode = await proc.exited;
     trace("exec.exited", { exitCode, timedOut });
     clearTimeout(timer);
     return jsonText({
