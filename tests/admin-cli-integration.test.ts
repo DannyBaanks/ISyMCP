@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("interactive admin requires successful sudo and revokes its sessions", () => {
+test.skipIf(process.platform === "win32")("interactive admin requires successful sudo and revokes its sessions", () => {
   const dir = mkdtempSync(join(tmpdir(), "isymcp-admin-cli-"));
   const marker = join(dir, "marker");
   const sudo = join(dir, "sudo");
@@ -19,7 +19,11 @@ esac
   // systemd/loginctl are faked: the test records calls and never touches the operator's user manager.
   writeFileSync(join(dir, "systemctl"), `#!/bin/sh\necho "$@" >> "${dir}/systemctl.log"\ncase "$2" in is-*) echo fake;; esac\nexit 0\n`, { mode: 0o755 });
   writeFileSync(join(dir, "loginctl"), `#!/bin/sh\necho yes\n`, { mode: 0o755 });
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, CODEX_WEB_HTTP_HOME: dir, FAKE_ADMIN_MARKER: marker, FAKE_ADMIN_DIR: dir, XDG_CONFIG_HOME: dir };
+  // dot exige el lanzador ~/.local/bin/isymcp: HOME falso con uno de mentira (CI no lo tiene).
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  writeFileSync(join(home, ".local", "bin", "isymcp"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const env = { ...process.env, HOME: home, PATH: `${dir}:${process.env.PATH}`, CODEX_WEB_HTTP_HOME: dir, FAKE_ADMIN_MARKER: marker, FAKE_ADMIN_DIR: dir, XDG_CONFIG_HOME: dir };
   const command = (state: string, fail = false, extra = "") => Bun.spawnSync(["script", "-q", "-e", "-c", `${process.execPath} --preload ./tests/fixtures/admin-cli-preload.ts ./tests/fixtures/admin-cli-run.ts ${state} ${extra}`, "/dev/null"], {
     cwd: process.cwd(), env: { ...env, FAKE_SUDO_FAIL: fail ? "1" : "0" }, stdout: "pipe", stderr: "pipe",
   });

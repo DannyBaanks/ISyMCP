@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("launcher installer preserves original and refuses an unexpected launcher", () => {
+test.skipIf(process.platform === "win32")("launcher installer preserves original and refuses an unexpected launcher", () => {
   const home = mkdtempSync(join(tmpdir(), "isymcp-launcher-test-"));
   const bin = join(home, ".local", "bin");
   mkdirSync(bin, { recursive: true });

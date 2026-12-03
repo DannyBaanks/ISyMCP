@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mintSession } from "../src/codex-sessions";
 
-test("MCP admin session executes and applies a native patch outside its initial directory", async () => {
+test.skipIf(process.platform === "win32")("MCP admin session executes and applies a native patch outside its initial directory", async () => {
   const home = mkdtempSync(join(tmpdir(), "isymcp-admin-mcp-home-"));
   const workspace = mkdtempSync(join(tmpdir(), "isymcp-admin-mcp-ws-"));
   const outside = mkdtempSync(join(tmpdir(), "isymcp-admin-mcp-out-"));

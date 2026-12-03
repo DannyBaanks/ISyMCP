@@ -34,7 +34,7 @@ describe("admin authorization", () => {
   });
 });
 
-describe("detached admin jobs", () => {
+describe.skipIf(process.platform === "win32")("detached admin jobs", () => {
   test("returns immediately and reads exit status and byte offsets", async () => {
     const job = await startAdminJob("sleep 0.2; printf hello; printf err >&2; exit 7", testHome);
     expect(readAdminJob(job.id).state).toBe("running");
