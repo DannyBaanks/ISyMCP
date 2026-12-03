@@ -1184,8 +1184,8 @@ registerIsyMcpGateway(server, {
 });
 }
 
-// Herramientas discretas de solo lectura para el ISyMCP Control Center / ChatGPT Apps
-registerControlCenterMcpTools(server);
+// Control Center y tarjetas de ChatGPT Apps según el perfil del servidor
+registerControlCenterMcpTools(server, { readOnly: isReadOnly });
 registerVideoCardTools(server);
 registerGitHubCardTool(server);
 

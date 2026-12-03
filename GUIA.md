@@ -1416,10 +1416,12 @@ Acepta `{}` y abre `dashboard`. El mismo servidor publica
 `ui://isymcp/control-center` con MIME `text/html;profile=mcp-app`.
 
 Dentro de ChatGPT, métricas, catálogo, tareas y protocolo se consultan a través
-del puente MCP del host. Las acciones que modifican el equipo siguen disponibles
-desde el chat o el panel local; la vista embebida devuelve un mensaje explícito
-para esas acciones y no intenta llamar rutas HTTP relativas de ChatGPT.
-El panel local conserva su conexión HTTP habitual.
+del puente MCP del host. Los controles usan `isymcp_control_center_request`, que transporta las solicitudes
+al mismo router del panel local: CLI, GitHub, medios, ComfyUI, fuzzing, consolas y
+aprobación de tareas. Las acciones conservan las validaciones y confirmaciones
+del operador. Los datos viajan en `structuredContent`; no se concatenan los
+bloques de texto que ChatGPT pueda añadir. El panel local conserva su conexión
+HTTP habitual.
 
 ### Apariencia integrada con ChatGPT
 
@@ -1431,3 +1433,22 @@ entrega, usa una fuente sans serif del sistema.
 Para ver una actualización visual, cierra y vuelve a abrir ISyMCP en ChatGPT;
 si conserva la vista anterior, recarga la página. No cambian los nombres ni los
 contratos de las herramientas con este ajuste visual.
+
+
+### Comprobar que los controles llegan al backend
+
+Tras actualizar el servidor, pulsa **Actualizar herramientas** en el complemento
+para incorporar `isymcp_control_center_request` y vuelve a abrir ISyMCP. Una
+respuesta de servicio apagado es un estado real; no significa que el control
+esté desconectado. La CLI muestra stdout, stderr y código de salida reales.
+
+La variante de servidor de solo lectura permite las consultas y rechaza las
+solicitudes POST de la vista. El servidor nativo conserva las confirmaciones
+del operador para las acciones que ya las requerían; la vista no se autoaprueba.
+
+Verificación ejecutada: `bun scripts/verify-control-center-app.ts`. Abre Chromium
+en segundo plano y conecta la vista por MCP al backend real del usuario; hace
+consultas de estado, CLI version, GitHub, medios y ComfyUI, ejecuta una iteración
+por suite de fuzzing y verifica la ruta de lanzamiento en dry-run. No abre un
+agente nuevo. La adaptación del host del navegador está controlada por la
+prueba, por lo que el resultado no sustituye la comprobación final en ChatGPT.

@@ -210,6 +210,11 @@ it("embedded view initializes with host and reads data through MCP, without HTTP
   const messages: any[] = [];
   const hostVariables: Record<string, string> = {};
   const hostFonts: any[] = [];
+  const elements = new Map<string, any>();
+  const element = (id: string) => {
+    if (!elements.has(id)) elements.set(id, { value: "", checked: false, style: {}, addEventListener() {}, textContent: "" });
+    return elements.get(id);
+  };
   const parent = { postMessage: (message: any) => messages.push(message) };
   const context: any = {
     window: {
@@ -218,14 +223,16 @@ it("embedded view initializes with host and reads data through MCP, without HTTP
       addEventListener: (_: string, handler: any) => { onMessage = handler; },
     },
     document: {
+      querySelector: () => null,
       querySelectorAll: () => [],
-      getElementById: () => ({ addEventListener() {}, textContent: "" }),
+      getElementById: element,
       documentElement: { setAttribute() {}, style: { setProperty(key: string, value: string) { hostVariables[key] = value; } } },
       createElement: () => ({}),
       head: { appendChild(element: any) { hostFonts.push(element); } },
     },
     URL, Response, console, setTimeout: () => 1, clearTimeout() {},
   };
+  context.fetch = (...args: any[]) => context.window.fetch(...args);
   runInNewContext(script, context);
   const init = messages.shift();
   expect(init.method).toBe("ui/initialize");
@@ -240,10 +247,42 @@ it("embedded view initializes with host and reads data through MCP, without HTTP
   const response = context.window.fetch("/api/control-center/tasks?limit=3");
   await Promise.resolve();
   const call = messages.shift();
-  expect(call.params).toEqual({ name: "isymcp_get_tasks", arguments: { limit: 3 } });
-  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: "[]" }] } } });
+  expect(call.params).toEqual({ name: "isymcp_control_center_request", arguments: { path: "/api/control-center/tasks", method: "GET", limit: 3 } });
+  const payload = { status: 200, contentType: "application/json", body: { ok: true, tasks: [] } };
+  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: call.id, result: {
+    structuredContent: payload,
+    content: [{ type: "text", text: JSON.stringify(payload) }, { type: "text", text: "Host-added tool context after JSON" }],
+  } } });
   expect(await (await response).json()).toEqual({ ok: true, tasks: [] });
-  const denied = await context.window.fetch("/api/control-center/dispatch", { method: "POST" });
-  expect(denied.status).toBe(403);
-  expect(messages).toHaveLength(0);
+  const execution = context.window.fetch("/api/control-center/cli", { method: "POST", body: JSON.stringify({ command: "version" }) });
+  await Promise.resolve();
+  const write = messages.shift();
+  expect(write.params.arguments.body).toEqual({ command: "version" });
+  // An older host without structuredContent may append extra text blocks.
+  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: write.id, result: {
+    content: [{ type: "text", text: JSON.stringify({ status: 500, body: { ok: false, error: "real process failure" } }) }, { type: "text", text: "Host-added context" }],
+  } } });
+  const failure = await execution;
+  expect(failure.status).toBe(500);
+  expect(await failure.json()).toEqual({ ok: false, error: "real process failure" });
+
+  element("cc-tui-prompt").value = "Verificar consola";
+  element("cc-tui-mode").value = "accept-edits";
+  element("cc-tui-terminal").value = "tmux";
+  element("cc-tui-confirm").checked = true;
+  const firstLaunch = context.ccSpawnTui({ preventDefault() {} });
+  await Promise.resolve();
+  const launchRequest = messages.shift();
+  expect(launchRequest.params.arguments.body.action).toBe("tui.spawn");
+  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: launchRequest.id, result: {
+    structuredContent: { status: 403, body: { requires_confirmation: true, confirmation: { confirmation_id: "confirm-browser-test" } } },
+  } } });
+  await firstLaunch;
+  const retry = context.ccSpawnTui({ preventDefault() {} });
+  await Promise.resolve();
+  const retryRequest = messages.shift();
+  expect(retryRequest.params.arguments.body.confirmation_id).toBe("confirm-browser-test");
+  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: retryRequest.id, result: { structuredContent: { status: 200, body: { ok: true } } } } });
+  await retry;
+
 });

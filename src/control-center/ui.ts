@@ -933,6 +933,12 @@ async function ccRefreshOverview() {
     document.getElementById('cc-stat-unacked').textContent = data.monitor.unackedTasksCount;
   } catch (err) {
     console.warn('Error refrescando overview:', err);
+    ['bridge', 'monitor', 'tunnel', 'mcp'].forEach(id => {
+      const badge = document.getElementById('cc-dash-' + id);
+      const detail = document.getElementById('cc-dash-' + id + '-detail');
+      if (badge) badge.textContent = 'Sin datos';
+      if (detail) detail.textContent = err.message;
+    });
   }
 }
 
@@ -1119,6 +1125,8 @@ function ccCheckTuiDanger() {
   document.getElementById('cc-tui-danger-box').style.display = (mode === 'accept-edits') ? 'block' : 'none';
 }
 
+let ccTuiConfirmationId = null;
+let ccTuiPayloadKey = null;
 async function ccSpawnTui(ev) {
   ev.preventDefault();
   const prompt = document.getElementById('cc-tui-prompt').value.trim();
@@ -1134,6 +1142,10 @@ async function ccSpawnTui(ev) {
 
   const out = document.getElementById('cc-tui-output');
   out.textContent = 'Lanzando consola Antigravity...';
+  const launchArgs = { prompt, mode, terminal, title: title || undefined };
+  const payloadKey = JSON.stringify(launchArgs);
+  if (payloadKey !== ccTuiPayloadKey) ccTuiConfirmationId = null;
+  ccTuiPayloadKey = payloadKey;
 
   try {
     const res = await fetch('/api/control-center/dispatch', {
@@ -1141,11 +1153,15 @@ async function ccSpawnTui(ev) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         action: 'tui.spawn',
-        arguments: { prompt, mode, terminal, title: title || undefined },
-        confirmed: true
+        arguments: launchArgs,
+        confirmed: true,
+        confirmation_id: ccTuiConfirmationId || undefined
       })
     });
     const data = await res.json();
+    if (data.requires_confirmation) {
+      if (data.confirmation) ccTuiConfirmationId = data.confirmation.confirmation_id;
+    } else ccTuiConfirmationId = null;
     out.textContent = JSON.stringify(data, null, 2);
   } catch (err) {
     out.textContent = 'Error: ' + err.message;
@@ -1356,7 +1372,7 @@ async function ccExecuteCliCommand(cmd, args = [], options = {}) {
     let outText = '';
     if (data.stdout) outText += data.stdout;
     if (data.stderr) outText += (outText ? '\\n--- STDERR ---\\n' : '') + data.stderr;
-    if (!outText.trim()) outText = '(sin salida producida en stdout/stderr)';
+    if (!outText.trim()) outText = data.error || '(sin salida producida en stdout/stderr)';
 
     if (con) con.textContent = outText;
 
@@ -1526,88 +1542,40 @@ body { font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
     // MCP Apps run on a sandbox origin. Read data through the host's MCP bridge,
     // never through relative HTTP URLs on ChatGPT's iframe origin.
     const ccNativeFetch = window.fetch.bind(window);
-    const ccPending = new Map();
-    let ccRpcId = 0;
-    let ccResolveReady, ccRejectReady;
-    const ccReady = new Promise((resolve, reject) => { ccResolveReady = resolve; ccRejectReady = reject; });
-    ccReady.catch(() => {});
-    function ccRpc(method, params) {
-      return new Promise((resolve, reject) => {
-        const id = ++ccRpcId;
-        const timer = setTimeout(() => {
-          ccPending.delete(id);
-          reject(new Error('ChatGPT no respondió a ' + method));
-        }, 15000);
-        ccPending.set(id, { resolve, reject, timer });
-        window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
-      });
-    }
-    function ccHostTheme(context) {
-      if (context?.theme) document.documentElement.setAttribute('data-theme', context.theme);
-      for (const [key, value] of Object.entries(context?.styles?.variables || {})) {
-        if (key.startsWith('--') && typeof value === 'string') document.documentElement.style.setProperty(key, value);
-      }
-      const fontCss = context?.styles?.css?.fonts;
-      if (fontCss) {
-        let style = document.getElementById('cc-host-fonts');
-        if (!style) { style = document.createElement('style'); style.id = 'cc-host-fonts'; document.head.appendChild(style); }
-        style.textContent = fontCss;
-      }
-    }
-    window.addEventListener('message', (event) => {
-      if (event.source !== window.parent) return;
-      const data = event.data;
-      if (!data || data.jsonrpc !== '2.0') return;
-      const pending = ccPending.get(data.id);
-      if (pending && ('result' in data || 'error' in data)) {
-        ccPending.delete(data.id);
-        clearTimeout(pending.timer);
-        if (data.error) pending.reject(new Error(data.error.message || 'Error MCP'));
-        else pending.resolve(data.result);
-      }
-      if (data.method === 'ui/notifications/host-context-changed') ccHostTheme(data.params);
-      if (data.method === 'ui/notifications/tool-result' && data.params?._meta?.['ui.initialTab']) {
-        ccNavToTab('cc-' + data.params._meta['ui.initialTab']);
-      }
-    });
     window.fetch = async (input, init = {}) => {
       const base = /^https?:/.test(window.location.href) ? window.location.href : 'https://isymcp.invalid/';
       const url = new URL(typeof input === 'string' ? input : input.url, base);
       if (!url.pathname.startsWith('/api/control-center/')) return ccNativeFetch(input, init);
-      await ccReady;
-      const routes = {
-        '/api/control-center/overview': ['isymcp_get_overview', {}],
-        '/api/control-center/glossary': ['isymcp_get_glossary', {}],
-        '/api/control-center/tasks': ['isymcp_get_tasks', { limit: Number(url.searchParams.get('limit') || 25) }],
-        '/api/control-center/protocol': ['isymcp_get_protocol', {}],
-      };
-      const route = routes[url.pathname];
-      if ((init.method || 'GET').toUpperCase() !== 'GET' || !route) {
-        return new Response(JSON.stringify({ ok: false, error: 'Esta acción está disponible desde el chat o el panel local de ISyMCP.' }), { status: 403 });
+      const method = (init.method || 'GET').toUpperCase();
+      const result = await ccApp.call('isymcp_control_center_request', {
+        path: url.pathname, method,
+        ...(url.searchParams.has('limit') ? { limit: Number(url.searchParams.get('limit')) } : {}),
+        ...(method === 'POST' ? { body: JSON.parse(init.body || '{}') } : {}),
+      });
+      let payload = result.structuredContent;
+      if (!payload || typeof payload.status !== 'number' || !('body' in payload)) {
+        // Older hosts may omit structuredContent. Parse each data block on its
+        // own: ChatGPT can append an additional text block after the JSON.
+        for (const part of result.content || []) {
+          if (part.type !== 'text') continue;
+          try {
+            const value = JSON.parse(part.text);
+            if (typeof value.status === 'number' && 'body' in value) { payload = value; break; }
+          } catch {}
+        }
       }
-      const result = await ccRpc('tools/call', { name: route[0], arguments: route[1] });
-      const text = (result.content || []).filter(c => c.type === 'text').map(c => c.text).join('\\n');
-      if (result.isError) throw new Error(text || 'Error MCP');
-      const body = url.pathname.endsWith('/tasks') ? JSON.stringify({ ok: true, tasks: JSON.parse(text) }) : text;
-      return new Response(body, { status: 200 });
+      if (!payload || typeof payload.status !== 'number' || !('body' in payload)) {
+        throw new Error('La respuesta MCP no contiene datos del panel. Actualiza las herramientas de ISyMCP.');
+      }
+      return new Response(typeof payload.body === 'string' ? payload.body : JSON.stringify(payload.body), {
+        status: payload.status, headers: { 'content-type': payload.contentType || 'application/json' },
+      });
     };
     ${neutralizeControlCenterColors(CONTROL_CENTER_SCRIPT).replaceAll("var(--mono)", "var(--sans)")}
     document.querySelectorAll('.cc-subnav button').forEach(button => {
       button.addEventListener('click', () => {
         document.querySelectorAll('.cc-sidebar button').forEach(item => item.classList.toggle('active', item.dataset.view === button.dataset.target));
       });
-    });
-    ccRpc('ui/initialize', {
-      protocolVersion: '2026-01-26',
-      appInfo: { name: 'ISyMCP Control Center', version: '1.0.0' },
-      appCapabilities: {},
-    }).then(result => {
-      ccHostTheme(result.hostContext);
-      window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
-      ccResolveReady();
-    }).catch(error => {
-      ccRejectReady(error);
-      document.getElementById('cc-dash-bridge-detail').textContent = error.message;
     });
   </script>
 </body>

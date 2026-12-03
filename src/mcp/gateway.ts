@@ -1,5 +1,6 @@
 // src/mcp/gateway.ts — Universal Gateway y Glosario de Herramientas para ISyMCP estilo REA.
 import { z } from "zod";
+import { registerControlCenterAppTool } from "./control-center-app";
 import { FAMILY_DESCRIPTIONS, GATEWAY_ACTIONS, GLOSSARY_HEADER, PREFIX_FAMILIES, type GatewayAction, type GlossaryEntry } from "./gateway-actions";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { runWithTaintScope } from "../taint";
@@ -182,7 +183,8 @@ export function registerIsyMcpGateway(
  * Integra metadatos oficiales del OpenAI Apps SDK (ui.resourceUri y openai/outputTemplate)
  * para proyectar el Control Center como Página Conectada nativa dentro de ChatGPT.
  */
-export function registerControlCenterMcpTools(server: McpServer): void {
+export function registerControlCenterMcpTools(server: McpServer, options: { readOnly?: boolean } = {}): void {
+  registerControlCenterAppTool(server, options.readOnly ?? true);
   for (const [name, uri, mimeType] of [
     ["isymcp_control_center_ui", "ui://isymcp/control-center", "text/html;profile=mcp-app"],
     ["isymcp_control_center_widget", "ui://widgets/control-center", "text/html"],
