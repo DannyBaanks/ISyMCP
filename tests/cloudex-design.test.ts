@@ -93,6 +93,15 @@ test.skipIf(!existsSync(join(root, entry)))("nine real design actions over stdio
       expect(result.structuredContent).toMatchObject({ action, authority: "CONTEXT_ONLY", auto_execute: false });
       if (action === "verify") expect(JSON.stringify(result.structuredContent)).toContain("NOT_DEMONSTRATED");
     }
+    const args = { action: "verify", evidence_id: "field-log-occluded" };
+    const occluded = await client.callTool({ name: "cloudex_design", arguments: args });
+    expect(occluded.isError).toBeFalsy();
+    expect(occluded.structuredContent).toMatchObject({
+      result: { assessment: { evidence_id: args.evidence_id, status: "FAIL", axes: { accessibility: { status: "FAIL" } } } },
+    });
+    if (process.env.CLOUDEX_STDIO_EVIDENCE === "1") {
+      console.log(JSON.stringify({ server: client.getServerVersion(), request: args, structuredContent: occluded.structuredContent }));
+    }
     if (existsSync(playbookPath())) {
       const legacy = await client.callTool({ name: "claude_design", arguments: { action: "checklist" } });
       expect(legacy.isError).toBeFalsy();
