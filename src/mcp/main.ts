@@ -62,6 +62,7 @@ import { registerComfyTools } from "../comfyui/register";
 import { registerGitHubTools } from "../github/register";
 import { registerOpenSwiftTools } from "../openswift/register";
 import { registerHandoffTools } from "../handoff/register";
+import { registerDashSessionTools } from "../dash-sessions/register";
 import { registerMemoryTools } from "../memory/register";
 import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
@@ -1013,6 +1014,8 @@ if (!disableAux) {
   registerOpenSwiftTools(server);
 }
 registerHandoffTools(server);
+// Sesiones de claude-dash / agy-dash: listar (solo lectura) y mandar mensaje (gate agent_spawn).
+registerDashSessionTools(server);
 // Memoria persistente ISyMem × ISyMCP (sin turn_token; permisos revocables en memory-policy.json).
 // Identidad fijada al canal del túnel (defecto 'chatgpt'; ISYMCP_MEMORY_PINNED_AGENT=none para multi-agente local).
 // Block A01: las tools directas `memory_*` y las acciones `memory.*` del gateway comparten la MISMA autoridad.
