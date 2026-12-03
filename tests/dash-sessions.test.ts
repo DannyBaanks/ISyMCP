@@ -228,7 +228,8 @@ describe("dash-sessions: compuerta y gateway", () => {
 });
 
 // Integración con tmux real: servidor privado, un panel con `cat` y un claude-dash falso.
-const hasTmux = Bun.which("tmux") !== null;
+// En el runner de Windows hay tmux (Git for Windows) pero no process.getuid ni sockets por uid.
+const hasTmux = Bun.which("tmux") !== null && process.platform !== "win32" && typeof process.getuid === "function";
 describe.if(hasTmux)("dash-sessions: tmux real", () => {
   const dir = mkdtempSync(join(tmpdir(), "isymcp-dash-tmux-"));
   const uid = process.getuid!();

@@ -71,7 +71,7 @@ export interface DashDeps {
 const MAX_TEXT = 32_000;
 const STATUS_TIMEOUT_MS = 20_000;
 
-const defaultRunner: Runner = (argv, opts = {}) => {
+export const defaultRunner: Runner = (argv, opts = {}) => {
   try {
     const r = Bun.spawnSync(argv, {
       stdin: opts.stdin === undefined ? "ignore" : new TextEncoder().encode(opts.stdin),
@@ -302,20 +302,9 @@ export function sendToDashSession(opts: SendOptions, deps: DashDeps = {}): SendR
   const pane = paneMap(deps).get(session.tty);
   if (!pane) return { ...base, delivered: false, reason: `no_tmux_pane: ${session.tty} no corre dentro de tmux` };
 
-  const run = deps.run ?? defaultRunner;
-  const tmux = ["tmux", "-S", pane.socket];
-  const buffer = `isymcp-dash-${session.short_id}`;
-  const load = run([...tmux, "load-buffer", "-b", buffer, "-"], { stdin: text });
-  if (load.code !== 0) return { ...base, pane, delivered: false, reason: `tmux_load_failed: ${load.err}` };
-  const paste = run([...tmux, "paste-buffer", "-p", "-d", "-b", buffer, "-t", pane.pane_id]);
-  if (paste.code !== 0) return { ...base, pane, delivered: false, reason: `tmux_paste_failed: ${paste.err}` };
   const submit = opts.submit !== false;
-  if (submit) {
-    // Deja que la TUI termine de procesar el pegado antes del Enter.
-    (deps.sleep ?? ((ms: number) => Bun.sleepSync(ms)))(150);
-    const enter = run([...tmux, "send-keys", "-t", pane.pane_id, "Enter"]);
-    if (enter.code !== 0) return { ...base, pane, delivered: false, reason: `tmux_enter_failed: ${enter.err}` };
-  }
+  const pasted = pasteToPane(pane, text, { submit, buffer: `isymcp-dash-${session.short_id}` }, deps);
+  if (!pasted.ok) return { ...base, pane, delivered: false, reason: pasted.reason };
   return {
     ...base,
     pane,
@@ -326,4 +315,29 @@ export function sendToDashSession(opts: SendOptions, deps: DashDeps = {}): SendR
       ? "la sesión estaba trabajando: el mensaje queda en su cola de entrada"
       : undefined,
   };
+}
+
+/**
+ * Pega `text` en un panel tmux como un solo mensaje (bracketed paste) y, si `submit`, pulsa Enter.
+ * Sin shell: el texto viaja por stdin a `tmux load-buffer`. Compartido por dash_send y ask_reply.
+ */
+export function pasteToPane(
+  pane: { socket: string; pane_id: string },
+  text: string,
+  opts: { submit?: boolean; buffer: string },
+  deps: DashDeps = {},
+): { ok: true; reason: string } | { ok: false; reason: string } {
+  const run = deps.run ?? defaultRunner;
+  const tmux = ["tmux", "-S", pane.socket];
+  const load = run([...tmux, "load-buffer", "-b", opts.buffer, "-"], { stdin: text });
+  if (load.code !== 0) return { ok: false, reason: `tmux_load_failed: ${load.err}` };
+  const paste = run([...tmux, "paste-buffer", "-p", "-d", "-b", opts.buffer, "-t", pane.pane_id]);
+  if (paste.code !== 0) return { ok: false, reason: `tmux_paste_failed: ${paste.err}` };
+  if (opts.submit !== false) {
+    // Deja que la TUI termine de procesar el pegado antes del Enter.
+    (deps.sleep ?? ((ms: number) => Bun.sleepSync(ms)))(150);
+    const enter = run([...tmux, "send-keys", "-t", pane.pane_id, "Enter"]);
+    if (enter.code !== 0) return { ok: false, reason: `tmux_enter_failed: ${enter.err}` };
+  }
+  return { ok: true, reason: opts.submit !== false ? "pasted_and_submitted" : "pasted_without_enter" };
 }
