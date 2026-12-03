@@ -76,7 +76,8 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "hive": "Coordinación multi-agente headless en disco (extraída de isyco-worlds, sin GUI): registry, board.md, tasks.json, inboxes/outboxes y router.",
   "link": "Enlace cifrado E2E entre máquinas (munder-link@1 sobre LAN/Tailscale): peers, estado de oficina y delegación Hive.",
   "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256.",
-  "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución."
+  "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución.",
+  "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva."
 };
 
 /** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */
@@ -2021,6 +2022,42 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
     },
   },
   // ─── Familia compose (ISyMCP Compose Dispatch) ────────────────────────────
+  {
+    name: "dash.sessions",
+    family: "dash",
+    aliases: ["dash.list", "dash_sessions", "sessions"],
+    glossary: {
+      "description": "Lista las sesiones de claude-dash y agy-dash: id estable ('claude:<uuid>' / 'agy:<uuid>'), status (busy/background/idle/saved/hibernated) con etiqueta (En tarea/Libre/Guardado...), título, edad, % de contexto, carpeta y deliverable (si dash.send le puede escribir). Vivas primero.",
+      "parameters": {
+        "dash": "string (opcional: all | claude | agy; por defecto all)",
+        "limit": "number (opcional, máximo por dashboard, por defecto 40)",
+        "include_saved": "boolean (opcional, false = solo vivas)"
+      },
+      "example": { "action": "dash.sessions", "arguments": { "include_saved": false } }
+    },
+    handler: async (args) => {
+      const { dashSessionsAction } = await import("../dash-sessions/register");
+      return dashSessionsAction(args);
+    },
+  },
+  {
+    name: "dash.send",
+    family: "dash",
+    aliases: ["dash_send", "dash.message"],
+    glossary: {
+      "description": "Manda un mensaje a una sesión viva de claude-dash o agy-dash por su id de dash.sessions: lo pega en su terminal tmux (bracketed paste, multilínea = un mensaje) y pulsa Enter.",
+      "parameters": {
+        "id": "string (obligatorio: 'claude:<uuid>' o 'agy:<uuid>'; vale un prefijo único)",
+        "text": "string (obligatorio: mensaje o comando slash)",
+        "submit": "boolean (opcional, por defecto true)"
+      },
+      "example": { "action": "dash.send", "arguments": { "id": "claude:9b532f6d", "text": "¿Cómo vas con los tests?" } }
+    },
+    handler: async (args) => {
+      const { dashSendAction } = await import("../dash-sessions/register");
+      return dashSendAction(args);
+    },
+  },
   {
     name: "compose.save",
     family: "compose",
