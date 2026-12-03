@@ -63,6 +63,7 @@ import { registerGitHubTools } from "../github/register";
 import { registerOpenSwiftTools } from "../openswift/register";
 import { registerHandoffTools } from "../handoff/register";
 import { registerDashSessionTools } from "../dash-sessions/register";
+import { registerAskMailboxTools } from "../ask-mailbox/register";
 import { registerMemoryTools } from "../memory/register";
 import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway";
 import { registerProcessConsoleTools } from "./process-console-tools";
@@ -1051,6 +1052,8 @@ if (!disableAux) {
 registerHandoffTools(server);
 // Sesiones de claude-dash / agy-dash: listar (solo lectura) y mandar mensaje (gate agent_spawn).
 registerDashSessionTools(server);
+// Buzón de `isymcp ask --async`: GPT responde con el token de un uso y despierta al worker.
+registerAskMailboxTools(server);
 // Memoria persistente ISyMem × ISyMCP (sin turn_token; permisos revocables en memory-policy.json).
 // Identidad fijada al canal del túnel (defecto 'chatgpt'; ISYMCP_MEMORY_PINNED_AGENT=none para multi-agente local).
 // Block A01: las tools directas `memory_*` y las acciones `memory.*` del gateway comparten la MISMA autoridad.

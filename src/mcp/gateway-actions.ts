@@ -77,7 +77,8 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "link": "Enlace cifrado E2E entre máquinas (munder-link@1 sobre LAN/Tailscale): peers, estado de oficina y delegación Hive.",
   "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256.",
   "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución.",
-  "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva."
+  "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva.",
+  "ask": "Buzón de preguntas asíncronas de agentes locales (isymcp ask --async): responder con el token de un solo uso del mensaje y despertar al agente."
 };
 
 /** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */
@@ -2056,6 +2057,23 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
     handler: async (args) => {
       const { dashSendAction } = await import("../dash-sessions/register");
       return dashSendAction(args);
+    },
+  },
+  {
+    name: "ask.reply",
+    family: "ask",
+    aliases: ["ask_reply", "reply"],
+    glossary: {
+      "description": "Responde a una pregunta asíncrona de un agente local (isymcp ask --async) con el token isyask-… que trae el mensaje: deja la respuesta en su buzón y lo despierta. Un uso por token; caduca.",
+      "parameters": {
+        "token": "string (obligatorio: isyask-<32 hex>, tal cual viene en el mensaje)",
+        "text": "string (obligatorio: la respuesta completa)"
+      },
+      "example": { "action": "ask.reply", "arguments": { "token": "isyask-0123456789abcdef0123456789abcdef", "text": "Sí, sigue con la fase V-A." } }
+    },
+    handler: async (args) => {
+      const { askReplyAction } = await import("../ask-mailbox/register");
+      return askReplyAction(args);
     },
   },
   {
