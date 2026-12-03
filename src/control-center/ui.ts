@@ -1447,6 +1447,14 @@ function renderNativeControlCenterView(): string {
     .replace("Monitor & Tareas", "Monitor y tareas")
     .replace("AGY TUI Spawn", "Consolas")
     .replace("GitHub Suite", "GitHub");
+  const commandGroups = ["Diagnóstico y estado", "Servicios y conexión", "Monitor y tareas", "Agentes y consolas", "Extensiones y modelos", "Herramientas interactivas"];
+  let groupIndex = 0;
+  view = view.replace(/<div class="cc-category-title">([^<]+)<\/div>\s*(<div class="cc-cmd-grid">[\s\S]*?<\/div>)/g, (_, title, commands) => {
+    const index = groupIndex++;
+    const label = commandGroups[index] || title.trim();
+    const count = (commands.match(/class="cc-cmd-btn/g) || []).length;
+    return `<details class="cc-command-group"${index === 0 ? " open" : ""}><summary><span>${label}</span><span class="cc-command-count">${count}</span></summary>${commands}</details>`;
+  });
   const navigation = view.match(/<nav class="cc-subnav">[\s\S]*?<\/nav>/)?.[0] || "";
   view = view.replace(navigation, "").replace('<main class="cc-content">', `<aside class="cc-sidebar" aria-label="ISyMCP">
     <div class="cc-sidebar-title">ISyMCP</div>
@@ -1524,6 +1532,24 @@ body { font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
 .cc-table th { background: var(--bg); }
 .cc-category-title { color: var(--ink); border-color: var(--line); font: 600 15px var(--sans); }
 .cc-warn-box, .cc-cmd-btn.danger, .cc-cmd-btn.warn { background: var(--bg); color: var(--ink); border-color: var(--line); }
+/* Compact command palette: native disclosure groups and borderless rows. */
+.cc-command-group { border-top: 1px solid var(--line); }
+.cc-command-group:last-of-type { border-bottom: 1px solid var(--line); }
+.cc-command-group summary { display: flex; align-items: center; gap: 10px; list-style: none; padding: 13px 4px; cursor: pointer; font: 500 14px/1.4 var(--sans); }
+.cc-command-group summary::-webkit-details-marker { display: none; }
+.cc-command-group summary::before { content: ""; width: 5px; height: 5px; border-right: 1.5px solid var(--mute); border-bottom: 1.5px solid var(--mute); transform: rotate(-45deg); margin-right: 4px; }
+.cc-command-group[open] summary::before { transform: rotate(45deg); }
+.cc-command-group summary:focus-visible { outline: 2px solid var(--color-ring-primary, #a3a3a3); outline-offset: -2px; border-radius: 8px; }
+.cc-command-count { color: var(--mute); font-size: 12px; font-weight: 400; }
+.cc-command-group .cc-cmd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 24px; margin: 0 0 12px; }
+.cc-command-group .cc-cmd-btn { display: grid; grid-template-columns: minmax(0, 1fr) auto 12px; align-items: center; gap: 10px; min-height: 36px; padding: 7px 10px; background: transparent; border: 0; border-radius: 7px; transform: none; }
+.cc-command-group .cc-cmd-btn::after { content: "›"; color: var(--mute); font: 16px/1 var(--sans); text-align: right; }
+.cc-command-group .cc-cmd-btn:hover { background: var(--panel); }
+.cc-command-group .cmd-title { min-width: 0; font: 400 13px/1.4 var(--sans); }
+.cc-command-group .cmd-code { color: var(--mute); font: 400 11px/1.4 var(--sans); text-align: right; }
+#cc-cli-console { min-height: 112px; max-height: 280px; }
+@media (max-width: 1100px) { .cc-command-group .cc-cmd-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { .cc-command-group .cc-cmd-btn { gap: 8px; padding-inline: 4px; } .cc-command-group .cmd-code { font-size: 10px; overflow-wrap: anywhere; max-width: 165px; } }
 .cc-check-label, a { color: var(--ink); }
 .cc-check-label input { accent-color: var(--ink); }
 .cc-root [style*="color:"] { color: var(--ink) !important; }

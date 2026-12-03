@@ -1452,3 +1452,11 @@ consultas de estado, CLI version, GitHub, medios y ComfyUI, ejecuta una iteraci�
 por suite de fuzzing y verifica la ruta de lanzamiento en dry-run. No abre un
 agente nuevo. La adaptación del host del navegador está controlada por la
 prueba, por lo que el resultado no sustituye la comprobación final en ChatGPT.
+
+
+### Comandos en lista compacta
+
+En **Comandos CLI**, los accesos están agrupados en seis categorías desplegables.
+Pulsa el título de una categoría para abrirla o cerrarla. Cada fila muestra el
+nombre y el comando; pulsa la fila para ejecutarlo. La primera categoría empieza
+abierta. Las confirmaciones y la salida real de la consola siguen funcionando.
