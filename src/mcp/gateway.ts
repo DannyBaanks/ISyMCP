@@ -3,6 +3,7 @@ import { z } from "zod";
 import { FAMILY_DESCRIPTIONS, GATEWAY_ACTIONS, GLOSSARY_HEADER, PREFIX_FAMILIES, type GatewayAction, type GlossaryEntry } from "./gateway-actions";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { runWithTaintScope } from "../taint";
+import { runWithMemoryServiceOptions, type MemoryServiceOptions } from "../memory/service";
 import { spawnAgentTui } from "../tui-launcher";
 import { checkGate } from "../permissions";
 import { insertTask, respondTask } from "../monitor/tasks";
@@ -50,6 +51,7 @@ function findAction(normalized: string): GatewayAction | undefined {
 export async function dispatchIsyMcpAction(
   action: string | undefined,
   args: Record<string, any> = {},
+  memoryOptions?: MemoryServiceOptions,
 ): Promise<{ ok: boolean; result: unknown; error?: string }> {
   const normalized = (typeof action === "string" ? action : String(action ?? "")).trim().toLowerCase();
   const safeArgs: Record<string, any> = (args && typeof args === "object" && !Array.isArray(args)) ? args : {};
@@ -77,23 +79,26 @@ export async function dispatchIsyMcpAction(
     };
   }
 
-  try {
-    const found = findAction(normalized);
-    if (found?.handler) return await found.handler(args, normalized);
-    const family = PREFIX_FAMILIES.find((f) => f.matches(normalized));
-    if (family) return await family.handler(args, normalized);
-    return {
-      ok: false,
-      result: null,
-      error: `Acción no soportada en el Gateway de ISyMCP: '${normalized}'. Consulta el glosario ejecutando isymcp(action='glossary').`,
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      result: null,
-      error: (err as Error).message,
-    };
-  }
+  const runAction = async (): Promise<{ ok: boolean; result: unknown; error?: string }> => {
+    try {
+      const found = findAction(normalized);
+      if (found?.handler) return await found.handler(args, normalized);
+      const family = PREFIX_FAMILIES.find((f) => f.matches(normalized));
+      if (family) return await family.handler(args, normalized);
+      return {
+        ok: false,
+        result: null,
+        error: `Acción no soportada en el Gateway de ISyMCP: '${normalized}'. Consulta el glosario ejecutando isymcp(action='glossary').`,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        result: null,
+        error: (err as Error).message,
+      };
+    }
+  };
+  return memoryOptions ? await runWithMemoryServiceOptions(memoryOptions, runAction) : await runAction();
 }
 
 /** Lo que ve el modelo: el resultado si salió bien; si no, el error (y el resultado parcial si lo hay). */
@@ -119,7 +124,10 @@ export function gatewayToolPayload(res: { ok: boolean; result: unknown; error?: 
  */
 export function registerIsyMcpGateway(
   server: McpServer,
-  options: { resolveScope?: (input: Record<string, unknown>) => string | undefined } = {},
+  options: {
+    resolveScope?: (input: Record<string, unknown>) => string | undefined;
+    memoryOptions?: MemoryServiceOptions;
+  } = {},
 ): void {
   server.registerTool(
     "isymcp",
@@ -144,7 +152,7 @@ export function registerIsyMcpGateway(
       // El taint del gateway cae en el ámbito de la sesión que llama (no en el global), y el fallo
       // se registra igual que antes para el diagnóstico del Control Center.
       const scope = options.resolveScope?.(input as Record<string, unknown>);
-      const dispatch = () => dispatchIsyMcpAction(input.action, input.arguments as Record<string, any>);
+      const dispatch = () => dispatchIsyMcpAction(input.action, input.arguments as Record<string, any>, options.memoryOptions);
       const res = await (scope ? runWithTaintScope(scope, dispatch) : dispatch());
       if (!res.ok) recordError(`isymcp:${String(input.action ?? "")}`.slice(0, 80), res.error ?? "error sin detalle");
       const maybeImg =

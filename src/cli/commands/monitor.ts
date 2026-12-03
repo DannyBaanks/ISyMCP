@@ -154,7 +154,13 @@ export async function monitorCommand(sub: string | undefined, rest: string[]): P
     try {
       const rec = consoleReport(db, { consoleId, token, kind, summary: summaryText, pid: pidArg ? Number(pidArg) : undefined, hmacSecret: workerSecret }, env);
       if (taskId && taskId !== rec.task_id) throw new Error(`DENY: task_console_mismatch: la consola ${consoleId} pertenece a ${rec.task_id}, no a ${taskId}`);
-      console.log(JSON.stringify({ ok: true, kind, console: rec }, null, 2));
+      // Gate D: el evento terminal autenticado cierra (o marca RESULT_PENDING) el Compose dueño de la tarea.
+      let composeReconcile: Record<string, unknown> | null = null;
+      if (kind === "complete" || kind === "fail") {
+        const { composeReconcileByTask } = await import("../../compose/service");
+        composeReconcile = composeReconcileByTask(rec.task_id);
+      }
+      console.log(JSON.stringify({ ok: true, kind, console: rec, ...(composeReconcile ? { compose_reconcile: composeReconcile } : {}) }, null, 2));
     } finally {
       db.close();
     }

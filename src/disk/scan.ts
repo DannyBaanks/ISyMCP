@@ -94,8 +94,10 @@ export async function scanTree(root: string, depth: number, timeoutMs = 180_000)
     const tab = line.indexOf("\t");
     if (tab <= 0) continue;
     const bytes = Number(line.slice(0, tab));
-    const path = line.slice(tab + 1);
-    if (!Number.isFinite(bytes) || !path || resolve(path) === target) continue;
+    const rawPath = line.slice(tab + 1).trim();
+    if (!Number.isFinite(bytes) || !rawPath) continue;
+    const path = resolve(rawPath);
+    if (path === target) continue;
     const info = inheritFromRoot(target, classify(path));
     entries.push({ path, name: basename(path), bytes, ...info });
   }
@@ -118,7 +120,8 @@ export async function largestFiles(
     const tab = line.indexOf("\t");
     if (tab <= 0) continue;
     const bytes = Number(line.slice(0, tab));
-    if (Number.isFinite(bytes)) files.push({ path: line.slice(tab + 1), bytes });
+    const rawPath = line.slice(tab + 1).trim();
+    if (Number.isFinite(bytes) && rawPath) files.push({ path: resolve(rawPath), bytes });
   }
   files.sort((a, b) => b.bytes - a.bytes);
   return { files: files.slice(0, limit), truncated: result.timedOut };

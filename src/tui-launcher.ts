@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { openBridgeMonitorStack } from "./remote-monitor";
 import { buildAgentBootstrapProtocol } from "./agent-protocol";
 import { consolesDir, createConsole, setLaunchInfo, wrapperArgv, type NewConsole } from "./console-registry";
-import { agentArgv, agentIds, findAgentBinary, resolveAgentTui } from "./agent-tuis";
+import { agentArgv, agentIds, findAgentBinary, resolveAgentTui, resolveLaunchMode } from "./agent-tuis";
 import { consoleTmuxSocket } from "./console-delivery";
 import { insertTask } from "./monitor/tasks";
 
@@ -341,7 +341,11 @@ export interface SpawnAgentOptions extends SpawnAgyOptions {
   agent?: string;
 }
 
-export type SpawnAgentResult = SpawnAgyResult & { agent: string; listener?: string; tmuxSocket?: string; tmuxSession?: string };
+export type SpawnAgentResult = SpawnAgyResult & {
+  agent: string; listener?: string; tmuxSocket?: string; tmuxSession?: string;
+  /** Modo que el argv impone de verdad ("inherit" = default del harness, sin flag). */
+  launchedMode?: "plan" | "accept-edits" | "inherit" | "auto";
+};
 
 const shQuote = (a: string) => `'${a.replace(/'/g, `'\\''`)}'`;
 
@@ -352,7 +356,13 @@ export async function spawnAgentTui(options: SpawnAgentOptions): Promise<SpawnAg
     ok: false, terminal: "none", cwd, command: [], agent: def?.id ?? String(options.agent), error, message, ...extra,
   });
   if (!def) return fail("unknown_agent", `Agente desconocido: '${options.agent}'. Disponibles: ${agentIds().join(", ")}`);
-  if (def.id === "agy") return { ...(await spawnAgyTui(options)), agent: "agy", listener: def.listener };
+  if (def.id === "agy") return { ...(await spawnAgyTui(options)), agent: "agy", listener: def.listener, launchedMode: options.mode || "auto" };
+  const modeRes = resolveLaunchMode(def, options.mode);
+  // Antes de registrar consola o tarea: un modo que no se puede imponer no deja rastro de "RUNNING".
+  if (modeRes.ok === false) {
+    const bad = modeRes as Extract<typeof modeRes, { ok: false }>;
+    return fail(bad.error, bad.message);
+  }
   if (options.dangerouslySkipPermissions === true) {
     return fail("skip_permissions_agy_only", `dangerously_skip_permissions solo existe para agy; ${def.label} pide permisos como siempre.`);
   }
@@ -417,7 +427,7 @@ export async function spawnAgentTui(options: SpawnAgentOptions): Promise<SpawnAg
       ? [guiTerm, `--title=${title}`, `--working-directory=${cwd}`, "--", ...attach]
       : [guiTerm, "-T", title, "-e", attach.map(shQuote).join(" ")]
     : null;
-  const base = { cwd, taskId, operationId, monitorUrl, agent: def.id, listener: def.listener, tmuxSocket: socket, tmuxSession: session };
+  const base = { cwd, taskId, operationId, monitorUrl, agent: def.id, listener: def.listener, tmuxSocket: socket, tmuxSession: session, launchedMode: modeRes.launched_mode };
 
   if (options.dryRun) {
     return {

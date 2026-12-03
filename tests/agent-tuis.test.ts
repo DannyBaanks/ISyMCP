@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { AGENT_TUIS, agentArgv, findAgentBinary, resolveAgentTui } from "../src/agent-tuis";
+import { AGENT_TUIS, agentArgv, findAgentBinary, resolveAgentTui, resolveLaunchMode } from "../src/agent-tuis";
 import { buildAgentBootstrapProtocol } from "../src/agent-protocol";
 import { buildTaskInjection, consoleWantsInjection, deliverTaskToConsole, pasteIntoTmux } from "../src/console-delivery";
 import { createConsole, ensureConsoleSchema, getConsole } from "../src/console-registry";
@@ -35,8 +35,8 @@ describe("catálogo de agentes", () => {
   });
 
   it("AT-02: argv del prompt inicial según el --help de cada TUI", () => {
-    const argv = (id: string) => agentArgv(resolveAgentTui(id)!, `/bin/${id}`, "HAZ X", { mode: "plan" });
-    expect(argv("agy")).toEqual(["/bin/agy", "-i", "HAZ X", "--mode", "plan"]);
+    const argv = (id: string) => agentArgv(resolveAgentTui(id)!, `/bin/${id}`, "HAZ X", {});
+    expect(agentArgv(resolveAgentTui("agy")!, "/bin/agy", "HAZ X", { mode: "plan" })).toEqual(["/bin/agy", "-i", "HAZ X", "--mode", "plan"]);
     expect(argv("opencode")).toEqual(["/bin/opencode", "--prompt", "HAZ X"]);
     expect(argv("openisy")).toEqual(["/bin/openisy", "--prompt", "HAZ X"]);
     expect(argv("isycode")).toEqual(["/bin/isycode", "--prompt", "HAZ X"]);
@@ -50,6 +50,25 @@ describe("catálogo de agentes", () => {
     // Sin flag interactivo con prompt: se arranca vacía y el prompt se pega.
     expect(argv("kimi")).toEqual(["/bin/kimi"]);
     expect(argv("hermes")).toEqual(["/bin/hermes", "chat"]);
+  });
+
+  it("AT-02b: el modo pedido llega al argv o el lanzamiento falla (incidente dsp-mx6irxma-352c50)", () => {
+    const claude = resolveAgentTui("claude")!;
+    // Antes: --mode plan se descartaba y claude heredaba permissions.defaultMode (auto).
+    expect(agentArgv(claude, "/bin/claude", "HAZ X", { mode: "plan", cliPath: "/r/src/isymcp.ts" }))
+      .toEqual(["/bin/claude", "--permission-mode", "plan", "HAZ X", "--allowedTools", 'Bash(bun run "/r/src/isymcp.ts" monitor:*)']);
+    expect(agentArgv(claude, "/bin/claude", "HAZ X", { mode: "accept-edits" })).toEqual(["/bin/claude", "--permission-mode", "acceptEdits", "HAZ X"]);
+    // auto = hereda el default del harness: sin flag (no escala permisos de quien tenga "manual").
+    expect(agentArgv(claude, "/bin/claude", "HAZ X", { mode: "auto" })).toEqual(["/bin/claude", "HAZ X"]);
+    expect(resolveLaunchMode(claude, "plan")).toEqual({ ok: true, launched_mode: "plan", args: ["--permission-mode", "plan"] });
+    // Agentes que no saben imponer el modo: fallan cerrados, nunca degradan a su default.
+    for (const id of ["opencode", "codex", "gemini", "kimi", "hermes"]) {
+      const r = resolveLaunchMode(resolveAgentTui(id)!, "plan");
+      expect(r.ok).toBe(false);
+      expect((r as any).error).toBe("mode_unsupported");
+      expect(() => agentArgv(resolveAgentTui(id)!, `/bin/${id}`, "HAZ X", { mode: "plan" })).toThrow(/mode_unsupported/);
+    }
+    expect((resolveLaunchMode(claude, "yolo") as any).error).toBe("mode_invalid");
   });
 
   it("AT-03: listener por agente: agy su /task, el resto (claude incluido) por inyección", () => {

@@ -5,7 +5,7 @@
 // (c) que cada ruta caiga dentro de una raíz permitida y (d) que su riesgo no
 // sea `keep`. Todo lo demás se niega y se reporta; nunca se "adivina".
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
@@ -20,12 +20,12 @@ export interface Classification {
   regenerate: string | null;
 }
 
-/** Raíces donde `disk_apply` puede borrar. `ISYMCP_DISK_ROOTS` (dos puntos) las reemplaza. */
+/** Raíces donde `disk_apply` puede borrar. `ISYMCP_DISK_ROOTS` (separador de PATH: `:` POSIX, `;` Windows) las reemplaza. */
 export function allowedRoots(env: Record<string, string | undefined> = process.env): string[] {
   const configured = (env.ISYMCP_DISK_ROOTS ?? "").trim();
   if (configured) {
     return configured
-      .split(":")
+      .split(delimiter)
       .map((value) => value.trim())
       .filter(Boolean)
       .map((value) => resolve(value));

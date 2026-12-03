@@ -62,6 +62,7 @@ import { registerComfyTools } from "../comfyui/register";
 import { registerGitHubTools } from "../github/register";
 import { registerOpenSwiftTools } from "../openswift/register";
 import { registerHandoffTools } from "../handoff/register";
+import { registerMemoryTools } from "../memory/register";
 import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { executeShellCommand } from "../shell/executor";
@@ -1012,6 +1013,14 @@ if (!disableAux) {
   registerOpenSwiftTools(server);
 }
 registerHandoffTools(server);
+// Memoria persistente ISyMem × ISyMCP (sin turn_token; permisos revocables en memory-policy.json).
+// Identidad fijada al canal del túnel (defecto 'chatgpt'; ISYMCP_MEMORY_PINNED_AGENT=none para multi-agente local).
+// Block A01: las tools directas `memory_*` y las acciones `memory.*` del gateway comparten la MISMA autoridad.
+const serverMemoryOpts = {
+  pinnedAgent: process.env.ISYMCP_MEMORY_PINNED_AGENT || "chatgpt",
+  transport: (process.env.ISYMCP_MEMORY_PINNED_AGENT?.trim().toLowerCase() === "none" ? "local" : "remote") as "local" | "remote",
+};
+registerMemoryTools(server, serverMemoryOpts);
 // Solo si el usuario creo tablero.json; apagado por defecto (ver src/tablero/config.ts).
 registerTableroTools(server);
 
@@ -1127,6 +1136,7 @@ server.registerTool(
 // hizo la llamada y no en un archivo global que bloquearía a todos los agentes de la máquina (G1).
 registerIsyMcpGateway(server, {
   resolveScope: (input) => sessionTaintScope(sessionFrom(input as Record<string, unknown>, "isymcp", randomUUID())),
+  memoryOptions: serverMemoryOpts,
 });
 }
 

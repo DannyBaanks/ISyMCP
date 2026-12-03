@@ -31,6 +31,11 @@ export interface ConsoleProfile {
   listener: ListenerStyle;
   /** Espera antes de pegar el prompt inicial (promptVia "inject"). */
   injectDelayMs?: number;
+  /**
+   * argv que IMPONE un modo restringido en el harness. Ausente = el agente no sabe imponerlo:
+   * pedir "plan"/"accept-edits" a ese agente falla cerrado (mode_unsupported), nunca cae al default.
+   */
+  permissionModeArgs?: (mode: "plan" | "accept-edits") => string[];
 }
 
 export interface AgentConfigLocation {
@@ -90,6 +95,9 @@ export const AGENTS: AgentDef[] = [
     console: {
       promptVia: "argv", listener: "inject",
       promptArgs: (p, o) => (o.cliPath ? [p, "--allowedTools", claudeMonitorRule(o.cliPath)] : [p]),
+      // Va ANTES del prompt (ver agentArgv). Sin esto la consola heredaba permissions.defaultMode del
+      // usuario: compose approve --mode plan lanzó una sesión en auto (incidente dsp-mx6irxma-352c50).
+      permissionModeArgs: (m) => ["--permission-mode", m === "plan" ? "plan" : "acceptEdits"],
     },
     mcp: () => cli({
       // scope user: disponible en todos los proyectos (el default es "local").
@@ -206,7 +214,8 @@ export const AGENTS: AgentDef[] = [
     id: "agy", label: "Antigravity (agy)", aliases: ["antigravity"], executables: ["agy"],
     extraPaths: [join(HOME, ".local", "bin", "agy"), "/usr/local/bin/agy", "/usr/bin/agy"],
     config: { homeEnv: "AGY_HOME", dir: (h) => join(h, ".gemini", "config"), file: (h) => join(h, ".gemini", "config", "mcp_config.json") },
-    console: { promptVia: "argv", promptArgs: (p, o) => ["-i", p, "--mode", o.mode || "auto"], listener: "agy-task" },
+    // agy lleva el modo en su propio --mode (promptArgs): no necesita flags extra, pero sí lo impone.
+    console: { promptVia: "argv", promptArgs: (p, o) => ["-i", p, "--mode", o.mode || "auto"], listener: "agy-task", permissionModeArgs: () => [] },
     mcp: (path) => mcpServersStrategy(path, (l) => ({ command: l, args: [], disabled: false })),
     tuiFormat: "harness",
   },

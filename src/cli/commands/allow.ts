@@ -33,11 +33,61 @@ export const allowModule: CliModule = {
       showTaint(T, P.CAPABILITIES.some((c) => { const s = P.permissionSource(c); return s === "env" || s === "file"; }));
     };
     if (sub === "--help" || sub === "-h" || sub === "help") {
-      console.log("uso: isymcp allow [status|log] | isymcp allow shell|agents on [--for 2h|--forever] | isymcp allow shell|agents off | isymcp allow once shell|agents [--for 10m] [--uses N]\n     isymcp allow mission --session <fp|*> --cwd <dir> [--name <n>] [--ops read,edit,test] [--for 12h] [--uses N]\n     isymcp allow mission list | isymcp allow mission revoke [<id>]");
+      console.log("uso: isymcp allow [status|log] | isymcp allow shell|agents on [--for 2h|--forever] | isymcp allow shell|agents off | isymcp allow once shell|agents [--for 10m] [--uses N]\n     isymcp allow mission --session <fp|*> --cwd <dir> [--name <n>] [--ops read,edit,test] [--for 12h] [--uses N]\n     isymcp allow mission list | isymcp allow mission revoke [<id>]\n     isymcp allow pending [--all] [--json] | isymcp allow confirm <oc-id> | isymcp allow deny <oc-id>");
       return;
     }
     if (!sub || sub === "status") {
       show();
+    } else if (sub === "pending" || sub === "confirm" || sub === "deny") {
+      // Canal del operador para las confirmaciones del Control Center: el panel
+      // solo crea solicitudes; aprobar exige esta terminal interactiva.
+      const C = await import("../../control-center/operator-confirm");
+      const { openBridgeMonitorStack } = await import("../../remote-monitor");
+      const stack = openBridgeMonitorStack();
+      try {
+        if (sub === "pending") {
+          const rows = C.listOperatorConfirmations(stack, { all: rest.includes("--all") });
+          if (rest.includes("--json")) { console.log(JSON.stringify(rows, null, 2)); return; }
+          if (rows.length === 0) { console.log("  (sin confirmaciones pendientes)"); return; }
+          for (const r of rows) {
+            console.log(`  ${r.confirmation_id}  ${r.state.padEnd(9)} ${r.kind}:${r.action}  caduca ${new Date(r.expires_at).toLocaleTimeString()}  sha256=${r.payload_sha256.slice(0, 12)}`);
+            console.log(`      ${r.payload_preview.slice(0, 160)}`);
+          }
+          return;
+        }
+        const id = rest[0] ?? "";
+        const row = C.getOperatorConfirmation(stack, id);
+        if (!row) { console.error(`✗ no existe la confirmación '${id}'`); process.exit(2); }
+        if (sub === "deny") {
+          C.decideOperatorConfirmation(stack, id, "deny", "cli");
+          P.appendAudit({ action: `operator_confirm:${row.action}`, decision: "operator", source: "cli", id, result: "denied" });
+          console.log(`  ✗ ${id} denegada`);
+          return;
+        }
+        // Aprobar: solo desde una terminal interactiva. Un agente sin TTY no puede.
+        if (!process.stdin.isTTY || !process.stdout.isTTY) {
+          console.error("✗ aprobar exige una terminal interactiva del operador (stdin y stdout TTY). Nada aprobado.");
+          process.exit(3);
+        }
+        console.log(`  Solicitud ${row.confirmation_id} (${row.kind}:${row.action})`);
+        console.log(`  Aviso:    ${row.warning}`);
+        console.log(`  Payload:  ${row.payload_preview}`);
+        console.log(`  sha256:   ${row.payload_sha256}`);
+        console.log(`  Caduca:   ${new Date(row.expires_at).toLocaleString()}`);
+        const readline = await import("node:readline/promises");
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        const answer = (await rl.question("  Escribe 'aprobar' para autorizar ESTA acción una sola vez: ")).trim().toLowerCase();
+        rl.close();
+        if (answer !== "aprobar") { console.log("  (no aprobada)"); return; }
+        C.decideOperatorConfirmation(stack, id, "approve", "cli-tty");
+        P.appendAudit({ action: `operator_confirm:${row.action}`, decision: "operator", source: "cli-tty", id, result: "approved" });
+        console.log(`  ✓ ${id} aprobada (un solo uso, solo este payload). Reenvía la acción desde el panel.`);
+      } catch (err) {
+        console.error(`✗ ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      } finally {
+        stack.db.close();
+      }
     } else if (sub === "log") {
       const n = Number(flag("--last", rest) ?? "20");
       const rows = P.readAudit(Number.isFinite(n) ? n : 20);
