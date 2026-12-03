@@ -62,14 +62,16 @@ export const adminModule: CliModule = {
     // updates. Reload this alias on explicit activation, never start a second
     // runtime when its status cannot be established.
     const before = tunnelState();
-    if (before.running === null) {
+    if (before.running === null && before.state !== "stopped" && !before.ready) {
       throw new Error("admin quedó encendido, pero no se pudo determinar el estado del túnel; revisa isymcp tunnel status antes de reconectar");
     }
-    if (before.running) {
+    if (before.running || before.ready) {
       console.log("  ↻ recargando el túnel de ISyMCP para cargar el modo admin");
       tunnel("stop");
       const stopped = tunnelState();
-      if (stopped.running !== false) throw new Error("admin quedó encendido, pero el túnel anterior no confirmó su cierre; revisa isymcp tunnel status");
+      if (stopped.running !== false && !(stopped.running === null && stopped.state === "stopped" && !stopped.ready)) {
+        throw new Error("admin quedó encendido, pero el túnel anterior no confirmó su cierre; revisa isymcp tunnel status");
+      }
     }
     tunnel("connect");
     if (process.exitCode) throw new Error("admin quedó encendido, pero falló la conexión del túnel; revisa isymcp tunnel status");
