@@ -1486,53 +1486,77 @@ ${CONTROL_CENTER_STYLE}
   <div class="toasts"></div>
   <script>
     window.ISYMCP_BRIDGE_ORIGIN = ${JSON.stringify(origin)};
-    ${CONTROL_CENTER_SCRIPT}
-    // Puente oficial OpenAI Apps SDK (MCP Apps Protocol via postMessage)
-    if (typeof window !== "undefined") {
-      window.addEventListener("message", (event) => {
-        const data = event.data;
-        if (!data) return;
-
-        // 1. JSON-RPC: ui/initialize handshake
-        if (data.method === "ui/initialize" && data.id !== undefined) {
-          const theme = data.params?.hostContext?.theme;
-          if (theme) document.documentElement.setAttribute("data-theme", theme);
-          if (window.parent && window.parent !== window) {
-            window.parent.postMessage({
-              jsonrpc: "2.0",
-              id: data.id,
-              result: {
-                protocolVersion: "2024-11-05",
-                capabilities: { tools: { listChanged: false } },
-              },
-            }, "*");
-            window.parent.postMessage({
-              jsonrpc: "2.0",
-              method: "ui/notifications/initialized",
-              params: {},
-            }, "*");
-          }
-          return;
-        }
-
-        // 2. JSON-RPC: ui/notifications/host-context-changed
-        if (data.method === "ui/notifications/host-context-changed") {
-          const theme = data.params?.hostContext?.theme;
-          if (theme) document.documentElement.setAttribute("data-theme", theme);
-          return;
-        }
-
-        // 3. Fallback compatible para openai:set-theme
-        if (data.type === "openai:set-theme" && data.theme) {
-          document.documentElement.setAttribute("data-theme", data.theme);
-        }
+    // MCP Apps run on a sandbox origin. Read data through the host's MCP bridge,
+    // never through relative HTTP URLs on ChatGPT's iframe origin.
+    const ccNativeFetch = window.fetch.bind(window);
+    const ccPending = new Map();
+    let ccRpcId = 0;
+    let ccResolveReady, ccRejectReady;
+    const ccReady = new Promise((resolve, reject) => { ccResolveReady = resolve; ccRejectReady = reject; });
+    ccReady.catch(() => {});
+    function ccRpc(method, params) {
+      return new Promise((resolve, reject) => {
+        const id = ++ccRpcId;
+        const timer = setTimeout(() => {
+          ccPending.delete(id);
+          reject(new Error('ChatGPT no respondió a ' + method));
+        }, 15000);
+        ccPending.set(id, { resolve, reject, timer });
+        window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
       });
-
-      // Anuncio compatible de disponibilidad hacia el host
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ type: "openai:app-ready", view: "control-center" }, "*");
-      }
     }
+    function ccHostTheme(context) {
+      if (context?.theme) document.documentElement.setAttribute('data-theme', context.theme);
+    }
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent) return;
+      const data = event.data;
+      if (!data || data.jsonrpc !== '2.0') return;
+      const pending = ccPending.get(data.id);
+      if (pending && ('result' in data || 'error' in data)) {
+        ccPending.delete(data.id);
+        clearTimeout(pending.timer);
+        if (data.error) pending.reject(new Error(data.error.message || 'Error MCP'));
+        else pending.resolve(data.result);
+      }
+      if (data.method === 'ui/notifications/host-context-changed') ccHostTheme(data.params);
+      if (data.method === 'ui/notifications/tool-result' && data.params?._meta?.['ui.initialTab']) {
+        ccNavToTab('cc-' + data.params._meta['ui.initialTab']);
+      }
+    });
+    window.fetch = async (input, init = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input.url, window.location.href);
+      if (!url.pathname.startsWith('/api/control-center/')) return ccNativeFetch(input, init);
+      await ccReady;
+      const routes = {
+        '/api/control-center/overview': ['isymcp_get_overview', {}],
+        '/api/control-center/glossary': ['isymcp_get_glossary', {}],
+        '/api/control-center/tasks': ['isymcp_get_tasks', { limit: Number(url.searchParams.get('limit') || 25) }],
+        '/api/control-center/protocol': ['isymcp_get_protocol', {}],
+      };
+      const route = routes[url.pathname];
+      if ((init.method || 'GET').toUpperCase() !== 'GET' || !route) {
+        return new Response(JSON.stringify({ ok: false, error: 'Esta acción está disponible desde el chat o el panel local de ISyMCP.' }), { status: 403 });
+      }
+      const result = await ccRpc('tools/call', { name: route[0], arguments: route[1] });
+      const text = (result.content || []).filter(c => c.type === 'text').map(c => c.text).join('\\n');
+      if (result.isError) throw new Error(text || 'Error MCP');
+      const body = url.pathname.endsWith('/tasks') ? JSON.stringify({ ok: true, tasks: JSON.parse(text) }) : text;
+      return new Response(body, { status: 200 });
+    };
+    ${CONTROL_CENTER_SCRIPT}
+    ccRpc('ui/initialize', {
+      protocolVersion: '2026-01-26',
+      appInfo: { name: 'ISyMCP Control Center', version: '1.0.0' },
+      appCapabilities: {},
+    }).then(result => {
+      ccHostTheme(result.hostContext);
+      window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
+      ccResolveReady();
+    }).catch(error => {
+      ccRejectReady(error);
+      document.getElementById('cc-dash-bridge-detail').textContent = error.message;
+    });
   </script>
 </body>
 </html>`;

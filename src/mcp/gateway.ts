@@ -183,6 +183,22 @@ export function registerIsyMcpGateway(
  * para proyectar el Control Center como Página Conectada nativa dentro de ChatGPT.
  */
 export function registerControlCenterMcpTools(server: McpServer): void {
+  for (const [name, uri, mimeType] of [
+    ["isymcp_control_center_ui", "ui://isymcp/control-center", "text/html;profile=mcp-app"],
+    ["isymcp_control_center_widget", "ui://widgets/control-center", "text/html"],
+  ] as const) {
+    server.resource(name, uri, { mimeType, description: "ISyMCP Control Center" }, async () => {
+      const { renderControlCenterEmbeddedHtml } = await import("../control-center/ui");
+      return { contents: [{
+        uri, mimeType, text: renderControlCenterEmbeddedHtml(),
+        _meta: { "openai/ui": {
+          preferredDisplayMode: "fullscreen",
+          availableDisplayModes: ["inline", "fullscreen"],
+        } },
+      }] };
+    });
+  }
+
   // 1. isymcp_get_overview (Solo consulta de datos estructurados — sin metadata de renderizado)
   server.registerTool(
     "isymcp_get_overview",
@@ -288,8 +304,14 @@ export function registerControlCenterMcpTools(server: McpServer): void {
   server.registerTool(
     "isymcp_open_control_center",
     {
+      title: "ISyMCP",
       description:
         "Abre y proyecta la interfaz interactiva de ISyMCP Control Center en ChatGPT como Página Conectada / Apps SDK View.",
+      _meta: {
+        ui: { resourceUri: "ui://isymcp/control-center", visibility: ["model", "app"] },
+        "openai/outputTemplate": "ui://isymcp/control-center",
+        "openai/ui": { entrypoints: [{ type: "global" }, { type: "thread" }] },
+      },
       inputSchema: {
         tab: z
           .enum(["dashboard", "cli", "catalog", "monitor", "tui", "github", "media", "comfy", "fuzz"])
@@ -298,7 +320,6 @@ export function registerControlCenterMcpTools(server: McpServer): void {
           .describe("Pestaña inicial a enfocar en el Control Center"),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      _meta: { ui: { resourceUri: "ui://isymcp/control-center" }, "openai/outputTemplate": "ui://isymcp/control-center" },
     },
     async (input) => {
       return {
@@ -309,18 +330,6 @@ export function registerControlCenterMcpTools(server: McpServer): void {
           },
         ],
         _meta: {
-          ui: {
-            resourceUri: "ui://isymcp/control-center",
-          },
-          "ui.resourceUri": "ui://isymcp/control-center",
-          "openai/outputTemplate": "ui://isymcp/control-center",
-          "openai/ui": {
-            entrypoints: [
-              { type: "global" },
-              { type: "thread" },
-            ],
-          },
-          "ui.visibility": ["model", "app"],
           "ui.initialTab": input.tab,
         },
       };

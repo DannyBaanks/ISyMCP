@@ -1401,3 +1401,22 @@ El catálogo se conserva localmente para que el conector arranque aunque el tel�
 esté desconectado. Se sincroniza con `bun scripts/sync-iphone-catalog.ts` (solo lee
 las definiciones). Para desactivar esta exposición, inicia el backend con
 `ISYMCP_DISABLE_IPHONE=1`; el modo de solo lectura tampoco publica estas herramientas.
+
+## Abrir ISyMCP desde el menú lateral de ChatGPT
+
+Tras cargar una versión nueva del servidor, entra en **Ajustes → Complementos →
+Codex ISyMCP → Actualizar herramientas**. Cierra Ajustes y busca **ISyMCP** en el
+menú lateral; si la página conserva el catálogo anterior, recarga ChatGPT.
+La presencia visual debe comprobarse después del refresh: el test de catálogo
+no demuestra por sí solo que el cliente haya actualizado su menú.
+
+La herramienta `isymcp_open_control_center` publica el título ISyMCP, el punto de
+entrada `global` y el punto de entrada `thread` en su definición `tools/list`.
+Acepta `{}` y abre `dashboard`. El mismo servidor publica
+`ui://isymcp/control-center` con MIME `text/html;profile=mcp-app`.
+
+Dentro de ChatGPT, métricas, catálogo, tareas y protocolo se consultan a través
+del puente MCP del host. Las acciones que modifican el equipo siguen disponibles
+desde el chat o el panel local; la vista embebida devuelve un mensaje explícito
+para esas acciones y no intenta llamar rutas HTTP relativas de ChatGPT.
+El panel local conserva su conexión HTTP habitual.

@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { chromium } from "playwright-core";
 import { createGitHubExplorer, GITHUB_EXPLORE_TOOL, registerGitHubCardTool } from "../src/control-center/github";
-import { registerVideoCardTools } from "../src/control-center/video";
+import { registerControlCenterMcpTools } from "../src/mcp/gateway";
 import type { callGitHubApi, GitHubApiResponse } from "../src/github/client";
 import { defaultBrowserExecutable } from "../src/platform/browser";
 import { startPanel } from "../src/panel";
@@ -111,7 +111,7 @@ test("la ruta local de GitHub exige autenticación también en el modo de compat
 const executablePath = defaultBrowserExecutable();
 test.skipIf(!existsSync(executablePath))("busca un repositorio y abre un PR con pruebas, revisiones y archivos en Chromium", async () => {
   const mcp = new McpServer({ name: "test-github-card", version: "1" });
-  registerVideoCardTools(mcp);
+  registerControlCenterMcpTools(mcp);
   registerGitHubCardTool(mcp, testExplorer().handler);
   const client = new Client({ name: "test-view", version: "1" });
   const [view, server] = InMemoryTransport.createLinkedPair();

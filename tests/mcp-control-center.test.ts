@@ -3,6 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { runInNewContext } from "node:vm";
+import { renderControlCenterEmbeddedHtml } from "../src/control-center/ui";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerControlCenterMcpTools } from "../src/mcp/gateway";
 import { McpClient } from "./helpers/mcp-client";
@@ -164,4 +168,77 @@ describe("MCP Control Center Tools — End-to-End stdio Suite", () => {
     expect(res.text).toBeDefined();
     expect(String(res.text)).toContain("PROTOCOLO OFICIAL DE COORDINACIÓN DE AGENTES");
   });
+});
+
+
+for (const entrypoint of ["src/mcp/main.ts", "src/mcp/readonly.ts"]) {
+  it(`sidebar contract is discoverable and opens with {} over ${entrypoint}`, async () => {
+    const home = mkdtempSync(join(tmpdir(), "isyco-sidebar-"));
+    const client = new Client({ name: "sidebar-test", version: "1" });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [entrypoint, ...(entrypoint.endsWith("main.ts") ? ["--contract", "native"] : [])],
+      env: { ...process.env, CODEX_WEB_HTTP_HOME: home } as Record<string, string>,
+      stderr: "ignore",
+    });
+    try {
+      await client.connect(transport);
+      const { tools } = await client.listTools();
+      const opener = tools.find(t => t.name === "isymcp_open_control_center")!;
+      expect(opener.title).toBe("ISyMCP");
+      expect(opener._meta?.["openai/ui"]).toEqual({ entrypoints: [{ type: "global" }, { type: "thread" }] });
+      const uri = (opener._meta?.ui as any).resourceUri;
+      expect((await client.listResources()).resources.some(r => r.uri === uri)).toBe(true);
+      const resource = (await client.readResource({ uri })).contents[0]!;
+      expect(resource.mimeType).toBe("text/html;profile=mcp-app");
+      expect((resource as any).text).toContain("<!doctype html>");
+      expect(resource._meta?.["openai/ui"]).toMatchObject({ preferredDisplayMode: "fullscreen" });
+      const result = await client.callTool({ name: opener.name, arguments: {} });
+      expect(result.isError).not.toBe(true);
+      expect(result._meta?.["ui.initialTab"]).toBe("dashboard");
+    } finally {
+      await client.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
+it("embedded view initializes with host and reads data through MCP, without HTTP to ChatGPT", async () => {
+  const html = renderControlCenterEmbeddedHtml();
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
+  let onMessage: (event: any) => void;
+  const messages: any[] = [];
+  const parent = { postMessage: (message: any) => messages.push(message) };
+  const context: any = {
+    window: {
+      parent, location: { href: "https://sandbox.example/app" },
+      fetch: () => { throw new Error("unexpected HTTP request"); },
+      addEventListener: (_: string, handler: any) => { onMessage = handler; },
+    },
+    document: {
+      querySelectorAll: () => [],
+      getElementById: () => ({ addEventListener() {}, textContent: "" }),
+      documentElement: { setAttribute() {} },
+    },
+    URL, Response, console, setTimeout: () => 1, clearTimeout() {},
+  };
+  runInNewContext(script, context);
+  const init = messages.shift();
+  expect(init.method).toBe("ui/initialize");
+  expect(init.params.protocolVersion).toBe("2026-01-26");
+  // Unrelated frames cannot resolve the handshake.
+  onMessage!({ source: {}, data: { jsonrpc: "2.0", id: init.id, result: {} } });
+  expect(messages).toHaveLength(0);
+  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: init.id, result: { hostContext: { theme: "dark" } } } });
+  await Promise.resolve();
+  expect(messages.shift().method).toBe("ui/notifications/initialized");
+  const response = context.window.fetch("/api/control-center/tasks?limit=3");
+  await Promise.resolve();
+  const call = messages.shift();
+  expect(call.params).toEqual({ name: "isymcp_get_tasks", arguments: { limit: 3 } });
+  onMessage!({ source: parent, data: { jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: "[]" }] } } });
+  expect(await (await response).json()).toEqual({ ok: true, tasks: [] });
+  const denied = await context.window.fetch("/api/control-center/dispatch", { method: "POST" });
+  expect(denied.status).toBe(403);
+  expect(messages).toHaveLength(0);
 });
