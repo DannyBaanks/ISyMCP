@@ -65,6 +65,7 @@ import { registerHandoffTools } from "../handoff/register";
 import { registerDashSessionTools } from "../dash-sessions/register";
 import { registerMemoryTools } from "../memory/register";
 import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway";
+import { registerProcessConsoleTools } from "./process-console-tools";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { executeShellCommand } from "../shell/executor";
 import { spawnAgentTui, spawnAgyTui } from "../tui-launcher";
@@ -1145,6 +1146,10 @@ registerIsyMcpGateway(server, {
 
 // Herramientas discretas de solo lectura para el ISyMCP Control Center / ChatGPT Apps
 registerControlCenterMcpTools(server);
+
+// Métricas de procesos (ISyTask) y mensajes a una consola registrada: tools tipadas delgadas sobre
+// las acciones process.* / tui.message del gateway (mismo backend, mismos gates).
+registerProcessConsoleTools(server);
 
 // Recurso oficial: Protocolo de coordinación de agentes
 server.resource(

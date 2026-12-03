@@ -61,6 +61,7 @@ export const GLOSSARY_HEADER = {
 export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "errors": "Diagnóstico de fallos del bridge: catálogo de códigos (causa, remedio, quién lo arregla), explicación de un mensaje de error y últimos fallos reales de la máquina (tools, permisos denegados, salud del túnel).",
   "tui": "Orquestación y despliegue de consolas interactivas de agentes (agy, claude, opencode, openisy, isycode, codex, gemini, copilot, droid, kimi, crush, hermes, openclaw) en el escritorio local.",
+  "process": "Métricas de procesos de la máquina vía ISyTask (solo lectura, esquema versionado isytask.process-metrics/v1): top por CPU/memoria/E/S y detalle por PID con identidad (boot_id, pid, starttime).",
   "github": "Operaciones autenticadas con GitHub mediante el token PAT de Danny (DannyBaanks) almacenado en ISyMCP.",
   "monitor": "Coordinación asíncrona, colas de tareas con SQLite WAL y recibos criptográficos HMAC.",
   "media": "Análisis técnico y preparación de archivos de audio y video locales sin salir de la máquina.",
@@ -78,6 +79,22 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva.",
   "compose": "Orquestación fail-closed de especificaciones Compose versionadas en ISyMem (compose.save, compose.dispatch, compose.list, compose.complete) con aprobación local del operador y reconciliación con evidencia."
 };
+
+/** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */
+function registeredConsoles() {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { listConsoles } = require("../console-registry") as typeof import("../console-registry");
+    const { db, env } = openBridgeMonitorStack();
+    try {
+      return listConsoles(db, 50, env);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
 
 /** Entrada del CLI isymcp que las consolas usan para responder. */
 function isymcpCliEntry(): string {
@@ -411,6 +428,111 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
         result: { tmux_socket: socket, tmux_session: session, screen: res.screen },
         error: res.ok ? undefined : res.reason,
       };
+    },
+  },
+  {
+    name: "tui.message",
+    family: "tui",
+    aliases: ["console.message"],
+    glossary: {
+      "description": "Envía un mensaje de TEXTO LITERAL a UNA consola registrada (hoy: claude) elegida por su console_id exacto de tui.consoles. Antes de pegar valida destino (sesión exacta, PID del agente no reciclado, agente en primer plano) y que el editor de mensajes esté VACÍO (rehúsa diálogos de confirmación, modo shell o texto a medio escribir). Rechaza controles y prefijos de modo (/ ! # ?). Devuelve un recibo: PREPARED → DELIVERED_TO_EDITOR → SUBMITTED; nunca 'reconocido' (la TUI no emite ACK). Si queda incierto NO reinyecta: reintenta con el mismo message_id para leer el recibo. Requiere el permiso agent_spawn del operador.",
+      "parameters": {
+        "console_id": "string (obligatorio: con-xxxxxxxx exacto de tui.consoles; no acepta sesión tmux, socket ni PID)",
+        "text": "string (obligatorio: texto literal, hasta 4000 caracteres / 200 líneas; multilínea = un solo mensaje)",
+        "message_id": "string (opcional, 8-64 [A-Za-z0-9._:-]: idempotencia; el mismo id nunca se envía dos veces)",
+        "submit": "boolean (opcional, por defecto true; false = deja el texto en el editor sin Enter)"
+      },
+      "example": {
+        "action": "tui.message",
+        "arguments": { "console_id": "con-8f3a19c2", "text": "Cuando termines, corre también los tests de regresión.", "message_id": "dot-20261203-0001" }
+      }
+    },
+    handler: async (args) => {
+      const { sendConsoleMessage } = await import("../console-message");
+      const { db, workerSecret } = openBridgeMonitorStack();
+      try {
+        const res = await sendConsoleMessage(db, {
+          console_id: args.console_id, text: args.text, message_id: args.message_id, submit: args.submit,
+        }, {
+          hmacSecret: workerSecret,
+          gate: (detail) => checkGate("agent_spawn", "tui.message", detail),
+        });
+        return { ok: res.ok, result: res.receipt ?? null, error: res.ok ? undefined : res.error };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      } finally {
+        db.close();
+      }
+    },
+  },
+  {
+    name: "tui.message_status",
+    family: "tui",
+    aliases: ["console.message_status"],
+    glossary: {
+      "description": "Recibo de un mensaje enviado con tui.message (estado, línea de tiempo, sha256 del texto; nunca el texto). Solo lectura.",
+      "parameters": { "message_id": "string (obligatorio)" },
+      "example": { "action": "tui.message_status", "arguments": { "message_id": "dot-20261203-0001" } }
+    },
+    handler: async (args) => {
+      const { getMessageReceipt } = await import("../console-message");
+      const { db } = openBridgeMonitorStack();
+      try {
+        const id = String(args.message_id ?? "");
+        if (!id) return { ok: false, result: null, error: "tui.message_status requiere message_id" };
+        const r = getMessageReceipt(db, id);
+        return r ? { ok: true, result: r } : { ok: false, result: null, error: `message_not_found:${id}` };
+      } finally {
+        db.close();
+      }
+    },
+  },
+  {
+    name: "process.top",
+    family: "process",
+    aliases: ["processes", "process.list"],
+    glossary: {
+      "description": "Procesos que más consumen (ISyTask, esquema isytask.process-metrics/v1): CPU % de TODA la máquina, memoria privada residente, E/S de almacenamiento bytes/s, hilos, estado, pid/ppid e identidad (boot_id, pid, starttime). null + cpu_unknown/io_unknown = no medido (frío o no legible), distinto de 0. Sin argv, entorno ni rutas. Todas las consultas comparten un snapshot (caché ~2 s). console_id aparece solo si el registro verifica el vínculo; ver un proceso no da permiso para controlarlo. Solo lectura.",
+      "parameters": {
+        "sort": "'cpu' (defecto) | 'mem' | 'io' | 'pid'",
+        "limit": "number 1..100 (defecto 10)",
+        "min_cpu_pct": "number (opcional)",
+        "min_mem_bytes": "number (opcional)",
+        "min_io_bps": "number (opcional)",
+        "include_kernel": "boolean (opcional, defecto false)"
+      },
+      "example": { "action": "process.top", "arguments": { "sort": "cpu", "limit": 10 } }
+    },
+    handler: async (args) => {
+      const { processMetricsDisabled, processTop } = await import("../process-metrics");
+      if (processMetricsDisabled()) return { ok: false, result: null, error: "process_metrics_disabled (ISYMCP_DISABLE_PROCESS_METRICS=1)" };
+      try {
+        return { ok: true, result: await processTop(args, { consoles: registeredConsoles }) };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      }
+    },
+  },
+  {
+    name: "process.get",
+    family: "process",
+    glossary: {
+      "description": "Detalle de UN proceso por PID (mismo esquema que process.top). Pasa starttime_ticks/boot_id de una lectura anterior para exigir que sea el MISMO proceso: si el PID se recicló responde identity_mismatch. Solo lectura.",
+      "parameters": {
+        "pid": "number (obligatorio)",
+        "starttime_ticks": "number (opcional: identidad esperada)",
+        "boot_id": "string (opcional: identidad esperada)"
+      },
+      "example": { "action": "process.get", "arguments": { "pid": 1234 } }
+    },
+    handler: async (args) => {
+      const { processMetricsDisabled, processGet } = await import("../process-metrics");
+      if (processMetricsDisabled()) return { ok: false, result: null, error: "process_metrics_disabled (ISYMCP_DISABLE_PROCESS_METRICS=1)" };
+      try {
+        return { ok: true, result: await processGet(args, { consoles: registeredConsoles }) };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      }
     },
   },
   {
