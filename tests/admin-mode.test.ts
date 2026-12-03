@@ -45,4 +45,12 @@ describe("detached admin jobs", () => {
     expect(readAdminJob(job.id).state).not.toBe("running");
     expect(() => stopAdminJob(job.id)).toThrow();
   });
+  test("does not split a UTF-8 character across output pages", async () => {
+    const job = await startAdminJob("python3 -c \"print('a' * 65535 + '😀', end='')\"", testHome);
+    let res = readAdminJob(job.id);
+    for (let i = 0; i < 40 && res.state !== "exited"; i++) { await Bun.sleep(25); res = readAdminJob(job.id); }
+    expect(res.state).toBe("exited");
+    expect(res.stdout.text).toBe("a".repeat(65535));
+    expect(readAdminJob(job.id, res.stdout.next).stdout.text).toBe("😀");
+  });
 });

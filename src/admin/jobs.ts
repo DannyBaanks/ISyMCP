@@ -36,7 +36,13 @@ export async function startAdminJob(command: string, cwd: string): Promise<Job> 
     await new Promise<void>((ok, fail) => { child.once("spawn", ok); child.once("error", fail); });
   } finally { closeSync(out); closeSync(err); }
   const job: Job = { id, pid: child.pid!, start: startTime(child.pid!), cwd: workdir, command, created_at: new Date().toISOString() };
-  writeFileSync(pathFor(id, "json"), JSON.stringify(job), { mode: 0o600, flag: "wx" });
+  try {
+    writeFileSync(pathFor(id, "json"), JSON.stringify(job), { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    // Do not leave an unaddressable command running if registration fails.
+    try { process.kill(-job.pid, "SIGTERM"); } catch { /* already exited */ }
+    throw error;
+  }
   child.unref();
   return job;
 }
@@ -48,7 +54,15 @@ function readChunk(path: string, offset: number): { text: string; next: number }
     const size = fstatSync(fd).size;
     const start = Math.min(offset, size);
     const buf = Buffer.alloc(Math.min(65536, size - start));
-    const n = readSync(fd, buf, 0, buf.length, start);
+    let n = readSync(fd, buf, 0, buf.length, start);
+    // Keep an incomplete UTF-8 character for the next byte-offset read.
+    let lead = n - 1;
+    while (lead >= 0 && (buf[lead]! & 0xc0) === 0x80) lead--;
+    if (lead >= 0) {
+      const byte = buf[lead]!;
+      const expected = byte >= 0xf0 && byte <= 0xf4 ? 4 : byte >= 0xe0 && byte <= 0xef ? 3 : byte >= 0xc2 && byte <= 0xdf ? 2 : 1;
+      if (n - lead < expected) n = lead;
+    }
     return { text: buf.subarray(0, n).toString("utf8"), next: start + n };
   } finally { closeSync(fd); }
 }
@@ -56,11 +70,12 @@ function readChunk(path: string, offset: number): { text: string; next: number }
 export function readAdminJob(id: string, stdoutOffset = 0, stderrOffset = 0) {
   const job = load(id);
   const exitPath = pathFor(id, "exit");
-  const exited = existsSync(exitPath);
+  const rawExit = existsSync(exitPath) ? readFileSync(exitPath, "utf8").trim() : "";
+  const exited = /^\d+$/.test(rawExit);
   const current = startTime(job.pid);
   return {
     ...job, state: exited ? "exited" : current && current === job.start ? "running" : "unknown",
-    exit_code: exited ? Number(readFileSync(exitPath, "utf8").trim()) : null,
+    exit_code: exited ? Number(rawExit) : null,
     stdout: readChunk(pathFor(id, "out"), stdoutOffset), stderr: readChunk(pathFor(id, "err"), stderrOffset),
   };
 }
