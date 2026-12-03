@@ -43,8 +43,10 @@ describe("ask mailbox: tickets y tokens", () => {
     const raw = readFileSync(join(deps.dir!, `${ticket.id}.json`), "utf8");
     expect(raw).not.toContain(token);
     expect(raw).not.toContain(token.slice(7));
-    expect(statSync(deps.dir!).mode & 0o777).toBe(0o700);
-    expect(statSync(join(deps.dir!, `${ticket.id}.json`)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") { // Windows no tiene bits de modo Unix
+      expect(statSync(deps.dir!).mode & 0o777).toBe(0o700);
+      expect(statSync(join(deps.dir!, `${ticket.id}.json`)).mode & 0o777).toBe(0o600);
+    }
     expect(replyInstruction(token)).toContain(token);
   });
 
