@@ -144,7 +144,7 @@ test.skipIf(!existsSync(executablePath))("busca un repositorio y abre un PR con 
       const page = await browser.newPage();
       await page.goto(host.url.href);
       const frame = page.frameLocator('iframe[title="ISyMCP"]');
-      await frame.getByRole("button", { name: "🐙 GitHub", exact: true }).click();
+      await frame.getByRole("button", { name: "GitHub", exact: true }).click();
       await frame.getByRole("button", { name: "Conectar con GitHub" }).click();
       await frame.getByText("Cuenta verificada · @ana").waitFor();
       const search = frame.getByRole("searchbox", { name: "Buscar repositorio" });

@@ -4,7 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 const PATHS = [
-  "/api/control-center/overview", "/api/control-center/glossary",
+  "/api/control-center/agents", "/api/control-center/diagnostic", "/api/control-center/overview", "/api/control-center/glossary",
   "/api/control-center/tasks", "/api/control-center/protocol",
   "/api/control-center/dispatch", "/api/control-center/cli",
   "/api/control-center/tasks/approve",

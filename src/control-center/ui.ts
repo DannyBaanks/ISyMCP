@@ -1,3 +1,5 @@
+import { enhanceOperatorView, OPERATOR_STYLE } from "./operator-view";
+import { OPERATOR_SCRIPT } from "./operator-script";
 // src/control-center/ui.ts — Frontend interactivo para el ISyMCP Control Center.
 
 import { VIDEO_CARD_HTML, VIDEO_CARD_SCRIPT, VIDEO_CARD_STYLE } from "./video-card";
@@ -1464,7 +1466,7 @@ function renderNativeControlCenterView(): string {
     <button data-view="cc-monitor" onclick="ccNavToTab('cc-monitor')">Actividad</button>
     <button data-view="cc-tui" onclick="ccNavToTab('cc-tui')">Consolas</button>
   </aside><main class="cc-content"><header class="cc-page-title"><h1>ISyMCP</h1><p>Herramientas y actividad de tu equipo.</p></header>${navigation}`);
-  return view;
+  return enhanceOperatorView(view);
 }
 
 export function renderControlCenterEmbeddedHtml(options: { bridgeOrigin?: string } = {}): string {
@@ -1558,6 +1560,7 @@ body { font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
 @media (max-width: 800px) { .cc-root { display: block; } .cc-sidebar { display: none; } #cc-health-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .cc-content { padding: 24px 20px; } .cc-subnav { padding: 10px 12px; } .cc-card { padding: 12px 0; } .cc-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+${OPERATOR_STYLE}
   </style>
 </head>
 <body>
@@ -1598,11 +1601,7 @@ body { font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
       });
     };
     ${neutralizeControlCenterColors(CONTROL_CENTER_SCRIPT).replaceAll("var(--mono)", "var(--sans)")}
-    document.querySelectorAll('.cc-subnav button').forEach(button => {
-      button.addEventListener('click', () => {
-        document.querySelectorAll('.cc-sidebar button').forEach(item => item.classList.toggle('active', item.dataset.view === button.dataset.target));
-      });
-    });
+    ${OPERATOR_SCRIPT}
   </script>
 </body>
 </html>`;

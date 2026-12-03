@@ -1460,3 +1460,45 @@ En **Comandos CLI**, los accesos están agrupados en seis categorías desplegabl
 Pulsa el título de una categoría para abrirla o cerrarla. Cada fila muestra el
 nombre y el comando; pulsa la fila para ejecutarlo. La primera categoría empieza
 abierta. Las confirmaciones y la salida real de la consola siguen funcionando.
+
+
+### Inicio → Enviar una tarea → Ver su progreso
+
+1. **Inicio** muestra el nombre de la computadora, cuándo se comprobó la conexión
+   y el efecto de los servicios que no responden. **Ver detalles de la conexión**
+   despliega los datos técnicos. **Revisar mi equipo** ejecuta el diagnóstico de
+   instalación y muestra sus comprobaciones correctas, avisos y problemas.
+2. **Enviar una tarea** abre el formulario de Actividad. Escribe la instrucción,
+   elige una consola activa registrada por su nombre y marca las acciones que
+   solicitas. Los identificadores se generan automáticamente. Los permisos del
+   agente siguen vigentes; enviar una tarea no amplía su autorización.
+3. La tarea aparece en **Actividad** con su nombre, destinatario y estado. Puedes
+   abrirla para consultar el resultado y **Ver detalles** para los identificadores
+   y recibos. La vista se actualiza mientras está abierta. En espera de recepción
+   significa que está guardada, no que ya empezó. Recibida y En curso se muestran
+   únicamente cuando el backend registra esos estados.
+4. Si no hay destinos activos, abre Antigravity desde **Agentes** y actualiza los
+   destinos. La forma de trabajar explica el modo junto al selector; terminal y
+   nombre de consola están en **Más opciones**.
+
+La misma solicitud se puede reintentar sin duplicar su tarea. Si su identificador
+se reutiliza para una instrucción distinta, el servidor lo rechaza. Al perder la
+conexión, Actividad conserva los datos anteriores y muestra la hora de la última
+consulta correcta. Con el monitor apagado, se distinguen los estados guardados de
+una comprobación de ejecución en vivo.
+
+**Herramientas** agrupa GitHub, Audio y video e Imágenes. GitHub presenta la cuenta
+autenticada y los proyectos o cambios como enlaces. El formulario de automatización
+muestra qué flujo se iniciará, en qué proyecto y rama; conserva la aprobación del
+operador. La respuesta JSON queda en detalles. **Avanzado** contiene comandos,
+catálogo técnico y pruebas del sistema.
+
+Los nuevos contadores distinguen cola, espera de recepción, recepción, ejecución
+y aprobación a partir de los estados persistidos. El campo técnico heredado
+`unackedTasksCount` se conserva por compatibilidad; la interfaz nueva no lo usa.
+
+Prueba del recorrido: `bun scripts/verify-control-center-app.ts --isolated-journey`.
+Usa la base y router reales en un entorno de prueba aislado. Crea una tarea de
+prueba, cambia sus estados guardados y verifica la interfaz. No lanza ni envía
+mensajes a un agente real, ni ejecuta una automatización en GitHub. La variante sin
+esa opción consulta el backend del usuario y verifica las herramientas de lectura.
