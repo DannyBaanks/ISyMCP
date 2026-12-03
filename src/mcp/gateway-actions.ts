@@ -430,6 +430,63 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
     },
   },
   {
+    name: "tui.message",
+    family: "tui",
+    aliases: ["console.message"],
+    glossary: {
+      "description": "Envía un mensaje de TEXTO LITERAL a UNA consola registrada (hoy: claude) elegida por su console_id exacto de tui.consoles. Antes de pegar valida destino (sesión exacta, PID del agente no reciclado, agente en primer plano) y que el editor de mensajes esté VACÍO (rehúsa diálogos de confirmación, modo shell o texto a medio escribir). Rechaza controles y prefijos de modo (/ ! # ?). Devuelve un recibo: PREPARED → DELIVERED_TO_EDITOR → SUBMITTED; nunca 'reconocido' (la TUI no emite ACK). Si queda incierto NO reinyecta: reintenta con el mismo message_id para leer el recibo. Requiere el permiso agent_spawn del operador.",
+      "parameters": {
+        "console_id": "string (obligatorio: con-xxxxxxxx exacto de tui.consoles; no acepta sesión tmux, socket ni PID)",
+        "text": "string (obligatorio: texto literal, hasta 4000 caracteres / 200 líneas; multilínea = un solo mensaje)",
+        "message_id": "string (opcional, 8-64 [A-Za-z0-9._:-]: idempotencia; el mismo id nunca se envía dos veces)",
+        "submit": "boolean (opcional, por defecto true; false = deja el texto en el editor sin Enter)"
+      },
+      "example": {
+        "action": "tui.message",
+        "arguments": { "console_id": "con-8f3a19c2", "text": "Cuando termines, corre también los tests de regresión.", "message_id": "dot-20261203-0001" }
+      }
+    },
+    handler: async (args) => {
+      const { sendConsoleMessage } = await import("../console-message");
+      const { db, workerSecret } = openBridgeMonitorStack();
+      try {
+        const res = await sendConsoleMessage(db, {
+          console_id: args.console_id, text: args.text, message_id: args.message_id, submit: args.submit,
+        }, {
+          hmacSecret: workerSecret,
+          gate: (detail) => checkGate("agent_spawn", "tui.message", detail),
+        });
+        return { ok: res.ok, result: res.receipt ?? null, error: res.ok ? undefined : res.error };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      } finally {
+        db.close();
+      }
+    },
+  },
+  {
+    name: "tui.message_status",
+    family: "tui",
+    aliases: ["console.message_status"],
+    glossary: {
+      "description": "Recibo de un mensaje enviado con tui.message (estado, línea de tiempo, sha256 del texto; nunca el texto). Solo lectura.",
+      "parameters": { "message_id": "string (obligatorio)" },
+      "example": { "action": "tui.message_status", "arguments": { "message_id": "dot-20261203-0001" } }
+    },
+    handler: async (args) => {
+      const { getMessageReceipt } = await import("../console-message");
+      const { db } = openBridgeMonitorStack();
+      try {
+        const id = String(args.message_id ?? "");
+        if (!id) return { ok: false, result: null, error: "tui.message_status requiere message_id" };
+        const r = getMessageReceipt(db, id);
+        return r ? { ok: true, result: r } : { ok: false, result: null, error: `message_not_found:${id}` };
+      } finally {
+        db.close();
+      }
+    },
+  },
+  {
     name: "process.top",
     family: "process",
     aliases: ["processes", "process.list"],
