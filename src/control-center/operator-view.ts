@@ -68,6 +68,7 @@ export const OPERATOR_STYLE = `
 .op-field { display:flex; flex-direction:column; gap:8px; margin:18px 0; font-size:14px; max-width:720px; }
 .op-scopes { border:0; padding:0; margin:20px 0; display:flex; gap:16px; flex-wrap:wrap; font-size:14px; }
 .op-scopes legend { margin-bottom:10px; color:var(--mute); font-size:13px; }
+.cc-root input[type="checkbox"] { accent-color:var(--ink); }
 .op-scopes label { display:flex; gap:7px; align-items:center; }
 .op-composer { margin:16px 0 28px; border-block:1px solid var(--line); padding:8px 0; }
 .op-task { border-top:1px solid var(--line); padding:4px 0; }

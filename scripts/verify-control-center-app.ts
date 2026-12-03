@@ -59,6 +59,14 @@ try{
   await app.getByRole('button',{name:'Solicitar inicio',exact:true}).click();await app.locator('#op-gh-confirmation').filter({hasText:'Falta la aprobación del operador'}).waitFor();summary.workflow={scopedPreview:true,operatorApprovalRequired:true,dispatchedToGitHub:false};
  }
  await nav('cc-dashboard');await app.getByRole('button',{name:'Revisar mi equipo',exact:true}).click();await app.locator('#op-diagnostic').filter({hasText:'comprobaciones correctas'}).waitFor({timeout:30000});summary.diagnostic={loaded:true};
+ // Edge-case presentation only: an unsuccessful diagnostic is still a valid report.
+ // This fixture is never described as an observation of the operator's machine.
+ await frame.evaluate(()=>{const oldFetch=window.fetch; (window as any).__operatorFetch=oldFetch; (window as any).fetch=async(input:any,init:any)=>String(input).endsWith('/diagnostic')?new Response(JSON.stringify({ok:false,summary:{correct:2,warnings:1,failed:1},checks:[{label:'Comprobación de prueba',status:'fail',detail:'Caso de prueba de presentación'}]}),{status:200,headers:{'content-type':'application/json'}}):oldFetch(input,init);});
+ await app.getByRole('button',{name:'Revisar mi equipo',exact:true}).click();await app.locator('#op-diagnostic').filter({hasText:'2 comprobaciones correctas · 1 avisos · 1 problemas'}).waitFor();
+ summary.diagnosticFailurePresentation={fixture:true,rendered:true};
+ await frame.evaluate(()=>{window.fetch=(window as any).__operatorFetch;});
+ await app.getByRole('button',{name:'Revisar mi equipo',exact:true}).click();await app.locator('#op-diagnostic').filter({hasText:'comprobaciones correctas',hasNotText:'Caso de prueba de presentación'}).waitFor();
+
  await page.setViewportSize({width:390,height:844});const mobile=await app.locator('body').evaluate(e=>({width:e.scrollWidth,viewport:innerWidth}));if(mobile.width>mobile.viewport)throw new Error('Mobile overflow '+JSON.stringify(mobile));summary.mobile=mobile;
  if(errors.length)throw new Error(errors.join('\n'));summary.browserErrors=errors;summary.host='controlled browser host adapter; real native MCP and router';summary.calls=calls;
  await Bun.write('.test-tmp/'+(isolated?'operator-journey.json':'operator-live.json'),JSON.stringify(summary,null,2));console.log(JSON.stringify(summary,null,2));

@@ -53,7 +53,9 @@ async function ccRefreshOverview() {
 async function opDoctor() {
  const box=document.getElementById('op-diagnostic');box.replaceChildren(opEl('p','Revisando tu equipo…'));
  try {
-  const d=await opApi('/api/control-center/diagnostic');
+  const response=await fetch('/api/control-center/diagnostic');
+  if(!response.ok)throw new Error('El diagnóstico no pudo responder.');
+  const d=await response.json();
   box.replaceChildren(opEl('h3','Revisión de tu equipo'),opEl('p',d.summary.correct+' comprobaciones correctas · '+d.summary.warnings+' avisos · '+d.summary.failed+' problemas'));
   const details=opEl('details',undefined,'op-details');details.appendChild(opEl('summary','Ver diagnóstico'));
   for(const check of d.checks)details.appendChild(opEl('p',check.label+': '+({ok:'Correcto',warn:'Aviso',fail:'Requiere atención'}[check.status]||check.status)+' — '+check.detail));
