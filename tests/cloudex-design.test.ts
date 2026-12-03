@@ -55,6 +55,8 @@ print(json.dumps(dict(schema_version="cloudex-design/1", action=q["action"], aut
     expect(ok.isError).toBeFalsy();
     expect(ok.structuredContent).toMatchObject({ action: "guide", auto_execute: false, authority: "CONTEXT_ONLY" });
     expect(ok.content).toEqual([{ type: "text", text: JSON.stringify(ok.structuredContent) }]);
+    expect((await call({ action: "guide", context: { task: "🌊".repeat(240) } })).isError).toBeFalsy();
+    expect((await call({ action: "guide", context: { task: "a" + " ".repeat(240) } })).isError).toBe(true);
     expect((await call({ action: "guide", schema_version: "cloudex-design/2" })).isError).toBe(true);
     expect((await call({ action: "guide", worktree: "/some/path" })).isError).toBe(true);
     expect((await call({ action: "guide", context: { command: "anything" } })).isError).toBe(true);

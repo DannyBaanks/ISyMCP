@@ -12,7 +12,9 @@ import { appendTrace } from "../tool-trace";
 
 const actions = ["guide", "audit", "direction", "component", "motion", "platform", "product", "compare", "verify"] as const;
 const axes = ["functionality", "implementation", "usability", "accessibility", "identity", "originality", "performance", "intent"] as const;
-const shortText = z.string().trim().min(1).max(240);
+// JSON Schema and the Python contract count Unicode code points, while JS .length counts UTF-16 units.
+const shortText = z.string().min(1).regex(/\S/u).refine(value => value.length <= 480 && [...value].length <= 240)
+  .meta({ maxLength: 240 });
 const alternative = z.strictObject({
   name: shortText, layout: shortText, navigation: shortText, hierarchy: shortText, interaction: shortText,
 });
