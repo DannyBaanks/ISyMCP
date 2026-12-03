@@ -1264,3 +1264,43 @@ isymcp-hub connect  # o el MCP isymcp-hub ya conectado en la TUI
 # disk_plan    { "path": "/home/danny/.cache", "profile": "safe" }
 # disk_apply   { "plan_id": "<hash>", "confirm": true }
 ```
+# Modo administrador para GPT
+
+```bash
+isymcp admin on
+```
+
+Regla: el modo concede acceso amplio al usuario del proceso a **todos los clientes conectados** hasta `isymcp admin off`. La contraseña sudo autoriza la activación; los comandos de GPT no corren como root automáticamente. La configuración local de sudo determina si se solicita contraseña.
+
+`isymcp admin on` exige una terminal interactiva y pide sudo. Genera un `turn_token` sin vencimiento: cópialo junto con el prompt que muestra y guárdalo como una credencial. NO PROBADO con sudo real: el operador debe introducir su contraseña. En una ejecución sin terminal, la salida comprobada es:
+
+```text
+✗ admin requiere una terminal local interactiva para sudo
+```
+
+```bash
+isymcp admin status
+```
+
+Salida comprobada con el modo apagado:
+
+```text
+isymcp admin: apagado
+```
+
+```bash
+isymcp admin off
+```
+
+Revoca la marca admin y las sesiones creadas por este modo. NO PROBADO con sudo real. Los procesos separados que ya arrancaron pueden continuar; detén cada trabajo antes de apagar si así lo deseas. Las concesiones independientes de `isymcp allow` no se modifican.
+
+Para un comando largo, GPT llama `isymcp(action="shell.start", arguments={"command":"..."})`; recibe un `id`. Después llama `shell.read` con ese `id`; `stdout.next` y `stderr.next` son offsets en bytes para la próxima lectura. `shell.stop` envía SIGTERM al grupo del trabajo. La salida queda en el directorio privado de ISyMCP y los trabajos separados pueden sobrevivir al reinicio del backend. La conexión o ChatGPT pueden interrumpir una llamada síncrona, por eso conviene `shell.start` para trabajos largos. Esas acciones requieren admin y no se probaron aún a través del conector de ChatGPT.
+
+| Estado | Significado |
+|---|---|
+| `apagado` | La marca de admin no existe o no supera la validación de dueño y permisos. |
+| `ENCENDIDO` | La marca root existe; el acceso admin se comprueba en cada operación. |
+| `running` | El proceso del trabajo sigue vivo. |
+| `exited` | Terminó; `exit_code` contiene su resultado. |
+| `unknown` | El proceso ya no se identifica y no dejó código de salida; inspecciona sus registros. |
+

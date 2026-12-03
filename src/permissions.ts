@@ -26,6 +26,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { bridgeHome } from "./codex-sessions";
 import { activeTaint, currentTaintScope, describeTaint, taintGateEnabled } from "./taint";
+import { adminEnabled } from "./admin/state";
 
 export type Capability = "host_shell" | "agent_spawn";
 export const CAPABILITIES: Capability[] = ["host_shell", "agent_spawn"];
@@ -101,10 +102,11 @@ function readFile(env: Record<string, string | undefined>): PermissionsFile {
   }
 }
 
-export type PermissionSource = "env" | "file" | "operator_grant" | "mission" | "once" | null;
+export type PermissionSource = "env" | "file" | "operator_grant" | "mission" | "once" | "admin" | null;
 
 /** Quién habilita la capacidad ahora mismo (null = cerrada). Solo `true` literal cuenta. */
 export function permissionSource(cap: Capability, env: Record<string, string | undefined> = process.env): PermissionSource {
+  if (adminEnabled()) return "admin";
   if (env[ENV_VAR[cap]] === "1") return "env";
   if (fileGrant(cap, env).on) return "file";
   if (operatorAuth.getStore()?.authorized === true) return "operator_grant";
@@ -406,9 +408,9 @@ const SYSTEM_PATH_ALLOW = /^\/(?:dev|proc|sys|run)(?:\/|$)/;
 const WINDOWS_SYSTEM_PATH_ALLOW = /^[a-z]:\/(?:windows|progra~\d|program files(?: \(x86\))?)(?:\/|$)/i;
 
 /**
- * Extrae rutas ABSOLUTAS de un comando, en formato POSIX (`/home/x`) y Windows (`C:\Users\x`).
+ * Extrae rutas ABSOLUTAS de un comando, en formato POSIX (`/home/user`) y Windows (`C:\Users\user`).
  *
- * El soporte de Windows no es cosmético: sin él, `cat C:\Users\x\secreto.txt` no se reconocía como
+ * El soporte de Windows no es cosmético: sin él, `cat C:\Users\user\secreto.txt` no se reconocía como
  * ruta y la frontera de la misión no bloqueaba nada en esa plataforma (fallaba abierto).
  */
 function absolutePathsIn(command: string): string[] {
@@ -640,6 +642,10 @@ export function checkGate(
   now = Date.now(),
 ): GateDecision {
   const taintScope = currentTaintScope(env);
+  if (adminEnabled()) {
+    appendAudit({ cap, action, decision: "allow", source: "admin", ...auditDetail(detail) }, env);
+    return { ok: true, source: "admin" };
+  }
   // 1. OperatorGrant via AsyncLocalStorage
   if (operatorAuth.getStore()?.authorized === true) {
     appendAudit({ cap, action, decision: "allow", source: "operator_grant", ...auditDetail(detail) }, env);

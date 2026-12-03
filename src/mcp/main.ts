@@ -29,7 +29,7 @@ import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import {
   bridgeHome,
@@ -67,7 +67,8 @@ import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway"
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { executeShellCommand } from "../shell/executor";
 import { spawnAgentTui, spawnAgyTui } from "../tui-launcher";
-import { checkGate } from "../permissions";
+import { checkGate, scrubbedEnv } from "../permissions";
+import { adminEnabled } from "../admin/state";
 import { registerTableroTools } from "../tablero/register";
 import { appendTrace, sanitizeToolTraceText, sanitizeToolTraceValue } from "../tool-trace";
 import { diagnose, recordError, type BridgeErrorCode } from "../bridge-errors";
@@ -353,6 +354,12 @@ function sessionMeta(session: CodexSession) {
   return { fp: session.fp, label: session.label, cwd: session.cwd, writable: session.writable };
 }
 
+function isAdminSession(session: CodexSession): boolean {
+  if (!adminEnabled() || session.nativeOwner) return false;
+  if (session.label === "isymcp-admin") return true;
+  return !!session.parent && readSessions().some((s) => s.fp === session.parent && s.label === "isymcp-admin" && !isExpired(s));
+}
+
 function clip(text: string, max = 64 * 1024): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n…[truncado ${text.length - max} bytes]`;
 }
@@ -367,11 +374,14 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
   if (!Array.isArray(command) || command.length === 0 || command.some((c) => typeof c !== "string" || !c.trim())) {
     return fail("command debe ser un argv no vacio de strings");
   }
-  const workdir = resolveWithinReal(session.cwd, typeof cwdArg === "string" && cwdArg ? cwdArg : ".");
+  const admin = isAdminSession(session);
+  const workdir = admin ? resolve(session.cwd, typeof cwdArg === "string" && cwdArg ? cwdArg : ".")
+    : resolveWithinReal(session.cwd, typeof cwdArg === "string" && cwdArg ? cwdArg : ".");
   if (!workdir || !existsSync(workdir) || !statSync(workdir).isDirectory()) {
     return fail(`cwd fuera del workspace o inexistente: ${String(cwdArg ?? ".")}`, { session: sessionMeta(session) });
   }
-  const launch = sandboxPlan(session, workdir, command as string[]);
+  const launch = admin ? { argv: command as string[], backend: "none" as const, env: scrubbedEnv(process.env) }
+    : sandboxPlan(session, workdir, command as string[]);
   if (!launch) {
     return fail(`fail-closed: ${sandboxUnavailableReason()} (sin sandbox no se ejecuta; CODEX_WEB_HTTP_SANDBOX=off solo habilita sesiones writable)`,
       { session: sessionMeta(session) });
@@ -402,7 +412,7 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
         idleOutputMs: launch.backend === "docker" || launch.backend === "codex-windows" ? 1000 : 250,
       };
       const rootFp = session.parent ?? session.fp;
-      const rec = registerLiveExec({ sessionFp: rootFp, command: command as string[], cwd: workdir, proc });
+      const rec = registerLiveExec({ sessionFp: rootFp, command: command as string[], cwd: workdir, proc, persistent: admin });
       trace("exec.bg.spawn", { exec_id: rec.id, writable: session.writable, workdir });
       const initial = await drain(rec, clampInt(captureMs, 0, 5000, 1500));
       return jsonText({
@@ -449,7 +459,7 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
     });
     watchSandboxProcess(launch, proc.exited);
     trace("exec.spawn", { writable: session.writable, workdir });
-    const timer = setTimeout(() => {
+    const timer = admin ? undefined : setTimeout(() => {
       timedOut = true;
       trace("exec.kill", {});
       stopSandboxPlan(launch);
@@ -482,6 +492,28 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
 
 async function runApplyPatch(session: CodexSession, patch: unknown) {
   if (typeof patch !== "string" || !patch.trim()) return fail("patch requerido");
+  if (isAdminSession(session)) {
+    const native = patch.trimStart().startsWith("*** Begin Patch");
+    if (native) {
+      try {
+        const { applyCodexPatch } = await import("./codex-patch");
+        const absolute = patch.replace(/^(\*\*\* (?:Update|Add|Delete) File: )(.+)$/gm,
+          (_line, prefix: string, path: string) => `${prefix}${resolve(session.cwd, path.trim())}`);
+        const files = applyCodexPatch("/", absolute);
+        return jsonText({ executed: true, format: "codex-native", session: sessionMeta(session), files, exit_code: 0 });
+      } catch (error) { return fail(`patch admin falló: ${String(error)}`, { executed: false, session: sessionMeta(session) }); }
+    }
+    try {
+      const proc = Bun.spawn(["git", "apply", "--unsafe-paths", "--whitespace=nowarn", "-"], {
+        cwd: session.cwd, stdout: "pipe", stderr: "pipe", stdin: "pipe", env: scrubbedEnv(process.env),
+      });
+      proc.stdin.write(patch.endsWith("\n") ? patch : `${patch}\n`);
+      proc.stdin.end();
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return code === 0 ? jsonText({ executed: true, exit_code: code, stdout, stderr, session: sessionMeta(session) })
+        : fail(stderr || stdout || `git apply exit ${code}`, { executed: false, exit_code: code, session: sessionMeta(session) });
+    } catch (error) { return fail(`patch admin falló: ${String(error)}`, { executed: false, session: sessionMeta(session) }); }
+  }
   if (!session.writable) return fail("sesion read-only: apply_patch denegado", { session: sessionMeta(session) });
   const { paths, codexFormat } = patchPaths(patch);
   if (!codexFormat && paths.length === 0) return fail("no se detectaron paths en el patch", { session: sessionMeta(session) });
@@ -579,7 +611,7 @@ const IMAGE_MIME: Record<string, string> = {
 function runViewImage(session: CodexSession, pathArg: unknown) {
   if (typeof pathArg !== "string" || !pathArg.trim()) return fail("path requerido");
   // Real: un symlink del workspace que apunta afuera no sirve para leer fuera.
-  const abs = resolveWithinReal(session.cwd, pathArg);
+  const abs = isAdminSession(session) ? resolve(session.cwd, pathArg) : resolveWithinReal(session.cwd, pathArg);
   if (!abs || !existsSync(abs) || !statSync(abs).isFile()) {
     return fail(`path fuera del workspace o inexistente: ${pathArg}`, { session: sessionMeta(session) });
   }
@@ -894,7 +926,7 @@ server.registerTool(
     if (session?.nativeOwner) return routeNativeTool(session, "codex_turn_complete", input, contract as "native" | "safe");
     if (session) {
       // Cerrar el turno no deja procesos huérfanos de esa sesion.
-      const killed = killSessionExecs(session.fp);
+      const killed = isAdminSession(session) ? 0 : killSessionExecs(session.fp);
       return jsonText({ completed: true, session: sessionMeta(session), live_execs_killed: killed });
     }
     if (isQueueLeaseToken(token)) return runQueueLeaseTool("codex_turn_complete", token, input);

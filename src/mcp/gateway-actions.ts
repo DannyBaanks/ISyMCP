@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { spawnAgentTui } from "../tui-launcher";
 import { checkGate } from "../permissions";
+import { adminEnabled } from "../admin/state";
 import { markTainted } from "../taint";
 import { insertTask, respondTask } from "../monitor/tasks";
 import { join as joinPath } from "node:path";
@@ -150,7 +151,7 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       if (!gate.ok) return { ok: false, result: null, error: gate.message };
     }
     // Saltarse los permisos del agente solo desde la CLI local del operador, nunca por el gateway.
-    if (args.dangerously_skip_permissions === true) {
+    if (args.dangerously_skip_permissions === true && !adminEnabled()) {
       return { ok: false, result: null, error: "DENIED: dangerously_skip_permissions solo desde la CLI local (isymcp tui spawn), no por MCP" };
     }
     const res = await spawnAgentTui({
@@ -160,7 +161,7 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       title: args.title ? String(args.title) : undefined,
       mode: args.mode as any,
       terminalPreference: args.terminal as any,
-      dangerouslySkipPermissions: false,
+      dangerouslySkipPermissions: args.dangerously_skip_permissions === true && adminEnabled(),
       includeMonitorHint: args.include_monitor_hint !== false,
       dryRun: args.dryRun === true || args.dry_run === true,
       taskId: args.task_id ? String(args.task_id) : undefined,
@@ -894,6 +895,54 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       result: res,
       error: res.ok ? undefined : res.stderr || `Comando falló con código ${res.exit_code}`,
     };
+    },
+  },
+  {
+    name: "shell.start",
+    family: "shell",
+    glossary: {
+      description: "Inicia un comando en segundo plano en el host; sobrevive a la llamada MCP y no tiene límite de duración. Requiere admin.",
+      parameters: { command: "Comando bash", cwd: "Directorio de trabajo opcional" },
+      example: { action: "shell.start", arguments: { command: "sleep 10; echo listo" } },
+    },
+    handler: async (args) => {
+      if (!adminEnabled()) return { ok: false, result: null, error: "DENIED: shell.start requiere isymcp admin on" };
+      const gate = checkGate("host_shell", "shell.start", { command: String(args.command ?? ""), cwd: args.cwd });
+      if (!gate.ok) return { ok: false, result: null, error: gate.message };
+      const { startAdminJob } = await import("../admin/jobs");
+      const { getActiveCwd } = await import("../shell/executor");
+      return { ok: true, result: await startAdminJob(String(args.command ?? ""), args.cwd ? String(args.cwd) : getActiveCwd()) };
+    },
+  },
+  {
+    name: "shell.read",
+    family: "shell",
+    glossary: {
+      description: "Lee el estado y hasta 64 KiB por stream de un trabajo de shell.start; devuelve offsets para continuar.",
+      parameters: { id: "ID del trabajo", stdout_offset: "Offset en bytes opcional", stderr_offset: "Offset en bytes opcional" },
+      example: { action: "shell.read", arguments: { id: "aj_0123456789abcdef01234567" } },
+    },
+    handler: async (args) => {
+      if (!adminEnabled()) return { ok: false, result: null, error: "DENIED: shell.read requiere isymcp admin on" };
+      const { readAdminJob } = await import("../admin/jobs");
+      return { ok: true, result: readAdminJob(String(args.id ?? ""), Number(args.stdout_offset ?? 0), Number(args.stderr_offset ?? 0)) };
+    },
+  },
+  {
+    name: "shell.stop",
+    family: "shell",
+    glossary: {
+      description: "Envía SIGTERM al grupo de procesos de un trabajo de shell.start después de verificar su identidad.",
+      parameters: { id: "ID del trabajo" },
+      example: { action: "shell.stop", arguments: { id: "aj_0123456789abcdef01234567" } },
+    },
+    handler: async (args) => {
+      if (!adminEnabled()) return { ok: false, result: null, error: "DENIED: shell.stop requiere isymcp admin on" };
+      const gate = checkGate("host_shell", "shell.stop", { job_id: String(args.id ?? "") });
+      if (!gate.ok) return { ok: false, result: null, error: gate.message };
+      const { stopAdminJob } = await import("../admin/jobs");
+      stopAdminJob(String(args.id ?? ""));
+      return { ok: true, result: { stopped: true } };
     },
   },
   {
