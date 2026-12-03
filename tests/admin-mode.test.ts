@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adminMarker, trustedAdminMarker } from "../src/admin/state";
+import { ADMIN_FORCE_OFF_ENV, adminEnabled, adminMarker, trustedAdminMarker } from "../src/admin/state";
 import { startAdminJob, readAdminJob, stopAdminJob } from "../src/admin/jobs";
 
 const originalHome = process.env.CODEX_WEB_HTTP_HOME;
@@ -21,6 +21,16 @@ describe("admin authorization", () => {
     expect(trustedAdminMarker(dir, info(0, 0o666, "file"))).toBe(false);
     expect(trustedAdminMarker(dir, info(0, 0o644, "dir"))).toBe(false);
     expect(() => adminMarker(-1)).toThrow();
+  });
+
+  test("the force-off switch only closes admin, whatever the host marker says", () => {
+    const saved = process.env[ADMIN_FORCE_OFF_ENV];
+    try {
+      process.env[ADMIN_FORCE_OFF_ENV] = "1";
+      expect(adminEnabled()).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env[ADMIN_FORCE_OFF_ENV]; else process.env[ADMIN_FORCE_OFF_ENV] = saved;
+    }
   });
 });
 

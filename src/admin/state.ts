@@ -23,7 +23,12 @@ export function trustedAdminMarker(dir: FileInfo, marker: FileInfo): boolean {
     (dir.mode & 0o022) === 0 && (marker.mode & 0o022) === 0;
 }
 
+/** Kill switch that can only turn admin OFF (never on): the test suite sets it so a real root
+ * marker on the developer's host does not open every gate under test. */
+export const ADMIN_FORCE_OFF_ENV = "ISYMCP_ADMIN_FORCE_OFF";
+
 export function adminEnabled(): boolean {
+  if (process.env[ADMIN_FORCE_OFF_ENV] === "1") return false;
   if (process.platform !== "linux" || typeof process.getuid !== "function") return false;
   try {
     return trustedAdminMarker(lstatSync(ADMIN_DIR), lstatSync(adminMarker(process.getuid())));

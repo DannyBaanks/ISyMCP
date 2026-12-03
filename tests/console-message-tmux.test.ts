@@ -1,13 +1,20 @@
 // Integración real: dos TUIs desechables A/B en un socket tmux PROPIO del test (nunca el de las
 // consolas vivas), registradas en un home temporal. Recorre la ruta viva del gateway
 // (isymcp(action='tui.message')) con el gate agent_spawn real.
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openMonitorDatabase } from "../src/remote-monitor";
-import { createConsole, setLaunchInfo } from "../src/console-registry";
-import { dispatchIsyMcpAction } from "../src/mcp/gateway";
+
+// Hermético frente al modo admin del HOST: con la marca root /var/lib/isymcp-admin/uid-<uid>
+// encendida, checkGate abre todo (source "admin") y el test de permisos fallaba en esta máquina.
+// Se conservan todos los exports reales (los mocks de bun son de proceso; ver admin-gateway.test.ts).
+let admin = false;
+const realAdminState = { ...(await import("../src/admin/state")) };
+mock.module("../src/admin/state", () => ({ ...realAdminState, adminEnabled: () => admin }));
+const { openMonitorDatabase } = await import("../src/remote-monitor");
+const { createConsole, setLaunchInfo } = await import("../src/console-registry");
+const { dispatchIsyMcpAction } = await import("../src/mcp/gateway");
 
 const HAS_TMUX = Boolean(Bun.which("tmux"));
 const SOCK = `isymcp-test-msg-${process.pid}`;
@@ -164,6 +171,21 @@ describe.skipIf(!HAS_TMUX)("tui.message over real tmux (disposable TUIs A/B)", (
       process.env.ISYMCP_ALLOW_AGENT_SPAWN = "1";
     }
   });
+
+  it("admin mode opens the gate on purpose (source admin)", async () => {
+    delete process.env.ISYMCP_ALLOW_AGENT_SPAWN;
+    admin = true;
+    try {
+      const before = logLines("B").length;
+      const res = await message(ids.B, "con admin");
+      expect(res.ok).toBe(true);
+      await sleep(400);
+      expect(logLines("B").length).toBeGreaterThan(before);
+    } finally {
+      admin = false;
+      process.env.ISYMCP_ALLOW_AGENT_SPAWN = "1";
+    }
+  }, 15_000);
 
   it("read-only discovery works without the send permission", async () => {
     delete process.env.ISYMCP_ALLOW_AGENT_SPAWN;
