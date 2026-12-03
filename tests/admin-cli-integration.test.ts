@@ -24,8 +24,13 @@ esac
   expect(existsSync(marker)).toBe(false);
   expect(command("on").exitCode).toBe(0);
   expect(existsSync(marker)).toBe(true);
+  const legacy = JSON.parse(readFileSync(join(dir, "permissions.json"), "utf8"));
+  expect(legacy.host_shell).toBe(true);
+  expect(legacy.agent_spawn).toBe(true);
+  expect(legacy.host_shell_until).toBeUndefined();
   expect(JSON.parse(readFileSync(join(dir, "codex-sessions.json"), "utf8")).sessions.filter((s: { label: string }) => s.label === "isymcp-admin")).toHaveLength(1);
   expect(command("off").exitCode).toBe(0);
   expect(existsSync(marker)).toBe(false);
+  expect(JSON.parse(readFileSync(join(dir, "permissions.json"), "utf8")).host_shell).toBeUndefined();
   expect(JSON.parse(readFileSync(join(dir, "codex-sessions.json"), "utf8")).sessions.filter((s: { label: string }) => s.label === "isymcp-admin")).toHaveLength(0);
 });

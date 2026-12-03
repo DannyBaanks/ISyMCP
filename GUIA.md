@@ -1292,7 +1292,7 @@ isymcp admin: apagado
 isymcp admin off
 ```
 
-Revoca la marca admin y las sesiones creadas por este modo. NO PROBADO con sudo real. Los procesos separados que ya arrancaron pueden continuar; detén cada trabajo antes de apagar si así lo deseas. Las concesiones independientes de `isymcp allow` no se modifican.
+Revoca la marca admin y las sesiones creadas por este modo. NO PROBADO con sudo real. Los procesos separados que ya arrancaron pueden continuar; detén cada trabajo antes de apagar si así lo deseas. Para que las instancias anteriores también obedezcan admin, se sincronizan los permisos de shell y agentes sin caducidad; al apagar, se restauran los valores anteriores, salvo que hayas cambiado el permiso a otro estado mientras admin estaba activo.
 
 Para un comando largo, GPT llama `isymcp(action="shell.start", arguments={"command":"..."})`; recibe un `id`. Después llama `shell.read` con ese `id`; `stdout.next` y `stderr.next` son offsets en bytes para la próxima lectura. `shell.stop` envía SIGTERM al grupo del trabajo. La salida queda en el directorio privado de ISyMCP y los trabajos separados pueden sobrevivir al reinicio del backend. La conexión o ChatGPT pueden interrumpir una llamada síncrona, por eso conviene `shell.start` para trabajos largos. Esas acciones requieren admin y no se probaron aún a través del conector de ChatGPT.
 

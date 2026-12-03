@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { adminEnabled, adminMarker, ADMIN_DIR } from "../../admin/state";
+import { restoreLegacyPermissions, syncLegacyPermissions } from "../../admin/legacy";
 import { appendAudit } from "../../permissions";
 import { isExpired, listUserSessions, mintSession, revokeSession } from "../../codex-sessions";
 import { CONNECTOR_NAME, MENTION } from "../../mcp/identity";
@@ -20,8 +21,15 @@ export const adminModule: CliModule = {
       console.log(`isymcp admin: ${adminEnabled() ? "ENCENDIDO" : "apagado"}`);
       return;
     }
+    if (sub === "sync" && !rest.length) {
+      if (!adminEnabled()) throw new Error("admin está apagado; activa primero con isymcp admin on");
+      syncLegacyPermissions();
+      appendAudit({ action: "admin sync", decision: "operator", source: "admin-active" });
+      console.log("  ✓ permisos permanentes sincronizados con instancias anteriores");
+      return;
+    }
     if (sub === "help" || sub === "--help" || sub === "-h") {
-      console.log("uso: isymcp admin on | off | status\n  on y off requieren sudo en una terminal local interactiva");
+      console.log("uso: isymcp admin on | off | status | sync\n  on y off requieren sudo en una terminal local interactiva; sync requiere admin encendido");
       return;
     }
     if ((sub !== "on" && sub !== "off") || rest.length) throw new Error("uso: isymcp admin on | off | status");
@@ -49,11 +57,13 @@ export const adminModule: CliModule = {
     }
     appendAudit({ action: `admin ${sub}`, decision: "operator", source: "sudo-cli" });
     if (sub === "off") {
+      restoreLegacyPermissions();
       let n = 0;
       for (const session of listUserSessions()) if (session.label === LABEL && !isExpired(session)) n += revokeSession(session.fp);
       console.log(`  ○ admin apagado; ${n} sesión(es) admin revocadas`);
       return;
     }
+    syncLegacyPermissions();
     const session = mintSession(process.cwd(), { label: LABEL, writable: true, ttlHours: 0 });
     console.log(`  ✓ admin encendido sin caducidad; sesión ${session.fp}`);
     console.log(`  Copia en ${CONNECTOR_NAME}:\n${MENTION}\nturn_token: ${session.token}\nUsa shell_exec para ejecutar en el host; para trabajos largos usa isymcp(action='shell.start') y consulta con shell.read.\nPara revocar: isymcp admin off`);
