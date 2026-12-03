@@ -253,7 +253,8 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    const timer = setTimeout(() => {
+    // Admin has no default deadline; callers can still request a timeout.
+    const timer = gate.source === "admin" && options.timeoutMs === undefined ? undefined : setTimeout(() => {
       timedOut = true;
       if (proc.pid) {
         try {

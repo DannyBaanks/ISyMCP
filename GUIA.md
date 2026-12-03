@@ -1284,3 +1284,71 @@ isymcp-hub connect  # o el MCP isymcp-hub ya conectado en la TUI
 # disk_plan    { "path": "/home/danny/.cache", "profile": "safe" }
 # disk_apply   { "plan_id": "<hash>", "confirm": true }
 ```
+# Modo administrador para GPT
+
+```bash
+isymcp admin on
+```
+
+Regla: el modo concede acceso amplio al usuario del proceso a **todos los clientes conectados** hasta `isymcp admin off`, incluidas operaciones de GitHub y de lectura, escritura y archivo de memoria normalmente restringidas. La contraseña sudo autoriza la activación; los comandos de GPT no corren como root automáticamente. La configuración local de sudo determina si se solicita contraseña.
+
+`isymcp admin on` exige una terminal interactiva y pide sudo. Genera un `turn_token` sin vencimiento: cópialo junto con el prompt que muestra y guárdalo como una credencial. Al activar, recarga el túnel de ISyMCP para que su proceso use el código nuevo; esto interrumpe brevemente las llamadas en curso. NO PROBADO con sudo real: el operador debe introducir su contraseña. En una ejecución sin terminal, la salida comprobada es:
+
+```text
+✗ admin requiere una terminal local interactiva para sudo
+```
+
+```bash
+isymcp admin status
+```
+
+Salida comprobada con el modo apagado:
+
+```text
+isymcp admin: apagado
+```
+
+```bash
+isymcp admin off
+```
+
+Revoca la marca admin y las sesiones creadas por este modo. NO PROBADO con sudo real. Los procesos separados que ya arrancaron pueden continuar; detén cada trabajo antes de apagar si así lo deseas. Para que las instancias anteriores también obedezcan admin, se sincronizan los permisos de shell y agentes sin caducidad; al apagar, se restauran los valores anteriores, salvo que hayas cambiado el permiso a otro estado mientras admin estaba activo.
+
+Para un comando largo, GPT llama `isymcp(action="shell.start", arguments={"command":"..."})`; recibe un `id`. Después llama `shell.read` con ese `id`; `stdout.next` y `stderr.next` son offsets en bytes para la próxima lectura. `shell.stop` envía SIGTERM al grupo del trabajo. La salida queda en el directorio privado de ISyMCP y los trabajos separados pueden sobrevivir al reinicio del backend. La conexión o ChatGPT pueden interrumpir una llamada síncrona, por eso conviene `shell.start` para trabajos largos. Esas acciones requieren admin y no se probaron aún a través del conector de ChatGPT.
+
+| Estado | Significado |
+|---|---|
+| `apagado` | La marca de admin no existe o no supera la validación de dueño y permisos. |
+| `ENCENDIDO` | La marca root existe; el acceso admin se comprueba en cada operación. |
+| `running` | El proceso del trabajo sigue vivo. |
+| `exited` | Terminó; `exit_code` contiene su resultado. |
+| `unknown` | El proceso ya no se identifica y no dejó código de salida; inspecciona sus registros. |
+
+## Ver los tokens admin
+
+```bash
+isymcp admin token
+```
+
+Imprime cada token admin vivo (el de `admin on` y el de `admin dot`) con el texto listo para pegar en ChatGPT. Los tokens no caducan; trátalos como una contraseña. `isymcp admin on` reutiliza el token vivo en vez de crear uno nuevo cada vez.
+
+## Admin persistente para ChatGPT Dot
+
+```bash
+isymcp admin dot          # = isymcp admin dot on
+isymcp admin dot status
+isymcp admin dot off
+```
+
+**Regla:** `dot` deja admin encendido también después de reiniciar la PC, con un token fijo para Dot. Si la marca root no existe, pide sudo una vez. Crea el token `isymcp-admin-dot` (o reutiliza el que ya hay), instala y habilita el servicio de usuario `~/.config/systemd/user/isymcp-dot.service` y recarga el túnel. Ese servicio corre `isymcp admin dot watch`, que cada 60 s levanta el server o el túnel si se cayeron. Nunca escala: sin la marca root no levanta nada. Con linger activo (`loginctl show-user $USER -p Linger`) arranca al encender, sin iniciar sesión.
+
+Pega el bloque que imprime en las instrucciones o la memoria de Dot. Para verlo otra vez: `isymcp admin token`.
+
+`dot off` deshabilita el servicio y revoca el token de dot; admin queda como esté. `isymcp admin off` apaga **todo**: marca root, tokens admin y dot, y el servicio.
+
+Bitácora del vigilante: `journalctl --user -u isymcp-dot -f`.
+
+## Túneles duplicados
+
+Si otro `tunnel-client` con el mismo perfil sigue vivo (por ejemplo, lanzado a mano en otro tmux), ChatGPT reparte las llamadas entre los dos backends y el viejo no conoce admin. `admin on` y `admin dot` lo detectan al recargar el túnel y preguntan antes de cerrarlo; si respondes que no, no abren un duplicado. `isymcp tunnel doctor` muestra qué checkout sirve cada túnel y marca como propietario el que corre el código de esta CLI. El vigilante de dot solo avisa: nunca cierra procesos.
+

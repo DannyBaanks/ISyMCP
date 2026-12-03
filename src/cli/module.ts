@@ -3,6 +3,7 @@
 // isymcp.ts era una sola cadena `if (cmd === ...) else if ...` de ~40 comandos. Los comandos migrados
 // viven en src/cli/commands/<nombre>.ts y exportan un CliModule; el router los busca por nombre.
 import { allowModule, taintModule } from "./commands/allow";
+import { adminModule } from "./commands/admin";
 import { phoneModule } from "./commands/phone";
 import { openswiftModule } from "./commands/openswift";
 import { hubModule } from "./commands/hub";
@@ -40,7 +41,7 @@ export interface CliModule {
 }
 
 export const CLI_MODULES: CliModule[] = [
-  allowModule, taintModule, phoneModule, openswiftModule, harnessModule, tuiModule, hubModule,
+  adminModule, allowModule, taintModule, phoneModule, openswiftModule, harnessModule, tuiModule, hubModule,
   upModule, downModule, serverModule, tunnelModule,
   askModule, codexModule, conversationModule, modelsModule, commandModule, sessionModule,
   monitorModule, protocolModule,

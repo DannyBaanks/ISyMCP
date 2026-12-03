@@ -7,6 +7,7 @@
 //   - sacar archivos:   gh issue create --body-file ~/.codex-web-http/token · gh release create v1 ~/.ssh/id_rsa
 //   - destruir:         gh repo delete · DELETE en la API
 // Por eso: allowlist de subcomandos (lo que no está, no corre) y flags de archivo prohibidos.
+import { adminEnabled } from "../admin/state";
 
 /** subcomando -> acciones permitidas ([] = el subcomando no lleva acción). */
 const ALLOWED: Record<string, string[]> = {
@@ -31,6 +32,7 @@ export interface PolicyDecision {
 
 /** Decide si el modelo puede correr `gh <args>`. */
 export function checkGhArgs(args: string[]): PolicyDecision {
+  if (adminEnabled()) return { ok: true };
   const list = args.map(String);
   const deny = (reason: string): PolicyDecision => ({ ok: false, reason: `DENIED: ${reason}` });
   if (list.length === 0) return deny("gh sin argumentos");
@@ -57,6 +59,7 @@ export function checkGhArgs(args: string[]): PolicyDecision {
  * (visibilidad, archivado, transferencia, colaboradores, llaves).
  */
 export function checkGhApi(endpoint: string | undefined, method: string | undefined, body?: unknown): PolicyDecision {
+  if (adminEnabled()) return { ok: true };
   const m = String(method ?? "GET").toUpperCase();
   const path = String(endpoint ?? "").replace(/^https:\/\/api\.github\.com/i, "").split("?")[0]!.replace(/\/+$/, "");
   const deny = (reason: string): PolicyDecision => ({ ok: false, reason: `DENIED: ${reason}; hazlo tú desde la CLI local` });

@@ -206,8 +206,13 @@ function withRegistryLock<T>(work: () => T): T {
 
 export function mintSession(
   cwd: string,
-  options: { label?: string; writable?: boolean; ttlHours?: number; requestFile?: string } = {},
+  options: { label?: string; writable?: boolean; ttlHours?: number; requestFile?: string; admin?: boolean } = {},
 ): CodexSession {
+  // Admin labels grant an unsandboxed session while admin is on: only `isymcp admin` may mint them,
+  // never `session mint --label` or a sandbox profile created for another agent.
+  if (!options.admin && /^isymcp-admin(?:$|-)/i.test(options.label?.trim() ?? "")) {
+    throw new Error("la etiqueta isymcp-admin* está reservada para isymcp admin on|dot");
+  }
   if (!cwd || !isAbsolute(cwd)) throw new Error(`cwd debe ser una ruta absoluta: ${cwd || "(vacio)"}`);
   const abs = resolve(cwd);
   if (!existsSync(abs) || !statSync(abs).isDirectory()) {
