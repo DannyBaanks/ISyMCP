@@ -1,8 +1,8 @@
 # ISyMCP ChatGPT Private Plugin Checksums
-# Generated: 2026-11-08T03:37:33.468Z
-e20e81bafb7ca57b60303c2e1a0d5ab11a58a954f83266877b10a66e5e9116c3  isymcp-chatgpt-plugin.zip
+# Generated: 2026-12-02T21:07:57.407Z
+881765f715756867a6669648d30504fc842c8b70e9b72e11d582e93c6ef26e33  isymcp-chatgpt-plugin.zip
 602d23a409b6fb190a1557e64bd10fb2afc9042437e29b6b2c32d431b7330511  plugin/.well-known/ai-plugin.json
-f5a2efdd019bc9074bb59c43da6aea5b850a8c60ae7cfc8d97416cb230269a1e  plugin/openapi.json
+37e239357fd8fa9a64ff057a43ca2b94c613b77c09ca6c1e2409fddd1ee8046e  plugin/openapi.json
 27c621b4c7aa673e4039caeb7ecd302b834495988faca319baf38938bb775109  plugin/plugin-logo.png
 505675c81c053b5cc6fbda94269b9ccf3fa1a733d4ead1f60b0038c076a069eb  plugin/metadata.json
 82590f04b2b78e97b9dcf67b9ddaa2d7e7f7690726f048be30c02a8e0cc5f013  plugin/README.md
