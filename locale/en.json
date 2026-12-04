@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ISyMCP hub",
+    "description": "Connects DeepSeek Harness to the local ISyMCP hub over stdio and exposes its four tools to the agent as mcp__isymcp__hub_discover, mcp__isymcp__hub_describe, mcp__isymcp__hub_execute and mcp__isymcp__agentspipeline. The connector ships inside this package, so it needs no npx download and no PATH entry. The hub daemon must exist first (isymcp hub install --enable); when it is missing the connector reports that instead of starting a second hub. Tools and their permissions stay in the hub: this plugin adds no tools of its own and never relaxes authorization. Turning it off withdraws the tools until it is enabled again."
+  }
+}

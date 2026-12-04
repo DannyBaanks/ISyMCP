@@ -134,6 +134,29 @@ Flujo típico desde un agente:
 
 Código del paquete y tests: [`packages/isymcp-hub-mcp`](packages/isymcp-hub-mcp).
 
+### Instalar en DeepSeek Harness (desde este repo)
+
+Este repositorio **es** un bundle de [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness):
+su `package.json` declara `dsh.bundle.patch`, así que el Plugin Manager lo instala tal cual, sin
+publicar nada en npm.
+
+1. En DSH: **Plugins → Add plugin** y pega la URL del repo, o pide al agente
+   `plugin_manager install_bundle` con `target: "https://github.com/DannyBaanks/ISyMCP"`.
+2. Acepta el bundle **ISyMCP hub**. Aparece en la lista de plugins instalados con su título,
+   descripción e icono (locales `en`/`es`).
+3. En una sesión nueva, pide algo que use `hub_discover`; las tools llegan como
+   `mcp__isymcp__hub_discover`, `mcp__isymcp__hub_describe`, `mcp__isymcp__hub_execute` y
+   `mcp__isymcp__agentspipeline`.
+
+Qué hace exactamente: `dsh/index.js` registra el servidor MCP `isymcp` en el `mcp-manager` del
+perfil con el conector **incluido en este paquete** (`packages/isymcp-hub-mcp`), ejecutado por el
+mismo runtime del Harness. No llama a `npx` ni exige `isymcp-hub-mcp` en el `PATH`; si el archivo
+no viaja (instalación parcial), cae a `isymcp-hub-mcp` del PATH y luego a `npx -y`.
+
+**Requisito:** el daemon del hub (`isymcp hub install --enable`). Si falta, el conector lo reporta y
+las tools no aparecen — nunca levanta un hub paralelo. Apagar el plugin retira las tools; los
+permisos siguen viviendo en el hub. Ver `dsh/index.js` y `.github/workflows/ci.yml`.
+
 > [!TIP]
 > Ejecuta `isymcp` sin argumentos para explorar el menú. Usa `isymcp dash` (o `isymcp status`) para revisar servicios e `isymcp smoke` para ejecutar comprobaciones locales.
 

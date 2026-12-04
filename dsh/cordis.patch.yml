@@ -1,0 +1,12 @@
+# Capa del bundle ISyMCP (https://github.com/DannyBaanks/ISyMCP) para DeepSeek
+# Harness. Una sola fila Host: registra el hub de ISyMCP con el mcp-manager del
+# perfil (`ctx.mcpManager`), así que las cuatro tools del hub aparecen como
+# `mcp__isymcp__*` sin filas mcp-client escritas a mano ni depender del PATH.
+#
+# La fila nombra el paquete (no un archivo relativo) para que el Plugin Manager
+# pueda leer su título, descripción e icono desde `locale/` sin activarlo.
+- insert:
+    - id: isymcp-hub
+      name: 'chatgpt-http-mcp'
+      config:
+        serverName: isymcp
