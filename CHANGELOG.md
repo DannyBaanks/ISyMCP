@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DeepSeek Harness bundle: the repo itself installs as a DSH plugin (`dsh.bundle.patch`), registering the hub's MCP server with the Host's `mcp-manager` through the bundled Node connector — no `npx`, no `PATH` entry, no npm publish.
 - `isymcp dash`: terminal admin panel (services, permissions, taint, sessions, hub MCPs) with one-key actions; destructive or permission-opening actions ask for `y`.
 - `isymcp status --json`: the same status as one `isymcp-status/1` object; unreadable fields are `null`, it never throws.
 
