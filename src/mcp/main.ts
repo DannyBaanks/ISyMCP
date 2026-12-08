@@ -58,6 +58,7 @@ import { drain, findLive, killSessionExecs, registerLiveExec, writeStdin as stdi
 import { CODEX_TOOLS, buildInstructions } from "./identity";
 import { serverIcon } from "./icon";
 import { registerMediaTools } from "../media/register";
+import { registerVideoCardTools } from "../control-center/video";
 import { registerComfyTools } from "../comfyui/register";
 import { registerGitHubTools } from "../github/register";
 import { registerOpenSwiftTools } from "../openswift/register";
@@ -1183,6 +1184,7 @@ registerIsyMcpGateway(server, {
 
 // Herramientas discretas de solo lectura para el ISyMCP Control Center / ChatGPT Apps
 registerControlCenterMcpTools(server);
+registerVideoCardTools(server);
 
 // Métricas de procesos (ISyTask) y mensajes a una consola registrada: tools tipadas delgadas sobre
 // las acciones process.* / tui.message del gateway (mismo backend, mismos gates).

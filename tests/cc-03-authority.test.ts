@@ -104,6 +104,8 @@ describe("CC-03 — Suite Integral: Transporte, Aislamiento de Autoridad y E2E",
         "isymcp_get_protocol",
         "isymcp_get_tasks",
         "isymcp_open_control_center",
+        "isymcp_video_library",
+        "isymcp_video_preview",
       ]);
 
       // Ninguna herramienta de mutación, shell o ejecución existe en el catálogo

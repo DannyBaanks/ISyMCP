@@ -1,5 +1,7 @@
 // src/control-center/ui.ts — Frontend interactivo para el ISyMCP Control Center.
 
+import { VIDEO_CARD_HTML, VIDEO_CARD_SCRIPT, VIDEO_CARD_STYLE } from "./video-card";
+
 export const CONTROL_CENTER_STYLE = `
 .cc-root {
   display: flex;
@@ -384,6 +386,7 @@ export const CONTROL_CENTER_STYLE = `
   line-height: 1.5;
   box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.6);
 }
+${VIDEO_CARD_STYLE}
 `;
 
 export function renderControlCenterView(): string {
@@ -396,7 +399,7 @@ export function renderControlCenterView(): string {
     <button data-target="cc-monitor">🛰️ Monitor & Tareas</button>
     <button data-target="cc-tui">🖥️ AGY TUI Spawn</button>
     <button data-target="cc-github">🐙 GitHub Suite</button>
-    <button data-target="cc-media">🎬 Multimedia</button>
+    <button data-target="cc-media">🎬 Video</button>
     <button data-target="cc-comfy">🎨 ComfyUI</button>
     <button data-target="cc-fuzz">⚡ Fuzz & Protocolo</button>
   </nav>
@@ -404,6 +407,7 @@ export function renderControlCenterView(): string {
   <main class="cc-content">
     <!-- 1. DASHBOARD & HEALTH -->
     <section id="cc-dashboard" class="cc-view active">
+      <div class="cc-card"><button class="btn btn-go video-entry" id="video-entry" type="button">Analizar un video</button></div>
       <div class="cc-grid" id="cc-health-tiles">
         <div class="cc-card"><h3>Bridge Server</h3><div class="cc-stat" id="cc-dash-bridge">…</div><p id="cc-dash-bridge-detail">Cargando...</p></div>
         <div class="cc-card"><h3>Monitor Bus</h3><div class="cc-stat" id="cc-dash-monitor">…</div><p id="cc-dash-monitor-detail">Cargando...</p></div>
@@ -823,11 +827,10 @@ export function renderControlCenterView(): string {
       </div>
     </section>
 
-    <!-- 6. MULTIMEDIA -->
     <section id="cc-media" class="cc-view">
-      <div class="cc-card">
-        <h3>Herramientas Multimedia Locales</h3>
-        <p>Análisis de video, espectrogramas de audio y hojas de contacto sin subir binarios a OpenAI.</p>
+      ${VIDEO_CARD_HTML}
+      <details class="cc-card">
+        <summary>Herramientas multimedia avanzadas</summary>
 
         <div style="display:flex; gap:10px; margin-bottom:16px;">
           <button class="btn btn-go" onclick="ccRunMedia('media.list')">Listar Activos Locales</button>
@@ -842,7 +845,7 @@ export function renderControlCenterView(): string {
         </div>
 
         <pre class="cc-output" id="cc-media-output">Inventario multimedia local listo.</pre>
-      </div>
+      </details>
     </section>
 
     <!-- 7. COMFYUI -->
@@ -1419,6 +1422,7 @@ document.getElementById('cc-cli-custom-input')?.addEventListener('keydown', (ev)
 
 // Auto-inicio de dashboard en vista inicial
 setTimeout(ccRefreshOverview, 100);
+${VIDEO_CARD_SCRIPT}
 
 `;
 

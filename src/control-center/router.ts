@@ -8,6 +8,7 @@ import {
   getControlCenterProtocol,
   executeIsyMcpCli,
 } from "./service";
+import { handleVideoCardApi } from "./video";
 import type { ControlCenterDispatchRequest, CliExecutionRequest } from "./contracts";
 
 const CORS_HEADERS: Record<string, string> = {
@@ -26,6 +27,10 @@ export async function handleControlCenterApi(
   // Manejo de preflight CORS
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  if (path === "/api/control-center/video/library" || path === "/api/control-center/video/preview") {
+    return handleVideoCardApi(req, path.endsWith("/library"));
   }
 
   // 1. Overview / Health

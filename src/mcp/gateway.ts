@@ -298,6 +298,7 @@ export function registerControlCenterMcpTools(server: McpServer): void {
           .describe("Pestaña inicial a enfocar en el Control Center"),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { resourceUri: "ui://isymcp/control-center" }, "openai/outputTemplate": "ui://isymcp/control-center" },
     },
     async (input) => {
       return {
