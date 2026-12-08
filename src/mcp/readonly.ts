@@ -5,6 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { registerControlCenterMcpTools } from "./gateway";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { registerVideoCardTools } from "../control-center/video";
+import { registerGitHubCardTool } from "../control-center/github";
 import { serverIcon } from "./icon";
 
 /**
@@ -28,6 +29,7 @@ export function createReadOnlyMcpServer(): McpServer {
   // Exclusivamente las herramientas de solo lectura y apertura del Control Center
   registerControlCenterMcpTools(server);
   registerVideoCardTools(server);
+  registerGitHubCardTool(server);
 
   // Recurso oficial: Protocolo de coordinación de agentes
   server.resource(

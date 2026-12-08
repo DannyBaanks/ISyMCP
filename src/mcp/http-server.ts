@@ -4,6 +4,7 @@ import http from "node:http";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { createReadOnlyMcpServer } from "./readonly";
 import { VIDEO_LIBRARY_TOOL, VIDEO_PREVIEW_TOOL } from "../control-center/video";
+import { GITHUB_EXPLORE_TOOL } from "../control-center/github";
 import { guardLocalRequest, TOKEN_HEADER } from "../local-guard";
 
 const PORT = Number(process.env.ISYMCP_MCP_HTTP_PORT || 8794);
@@ -64,7 +65,7 @@ export function createMcpHttpServer(port = PORT, host = HOST): http.Server {
           transport: "mcp-sse",
           profile: "readonly",
           active_sessions: sessions.size,
-          tools_count: 9,
+          tools_count: 10,
           allowed_tools: [
             "isymcp_get_overview",
             "isymcp_get_glossary",
@@ -75,6 +76,7 @@ export function createMcpHttpServer(port = PORT, host = HOST): http.Server {
             "isymcp_open_control_center",
             VIDEO_LIBRARY_TOOL,
             VIDEO_PREVIEW_TOOL,
+            GITHUB_EXPLORE_TOOL,
           ],
           resources_count: 3,
           allowed_resources: [

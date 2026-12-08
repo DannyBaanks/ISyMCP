@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { bridgeHome } from "../codex-sessions";
 import { bridgeAuthHeaders } from "../local-guard";
 import type { QueueService } from "../monitor/queue";
-import { loadStoredTokens, resolveActiveGitHubToken, setActiveToken, removeToken, validateGitHubToken } from "./tokens";
+import { githubTokensPath, loadStoredTokens, resolveActiveGitHubToken, setActiveToken, removeToken, validateGitHubToken } from "./tokens";
 import { callGitHubApi, dispatchWorkflow, runGhCli } from "./client";
 import { runGitHubTokenWizard } from "./wizard";
 
@@ -137,7 +137,7 @@ export async function githubCommand(sub?: string, args: string[] = []): Promise<
     if (!tokenSub || tokenSub === "list") {
       const stored = loadStoredTokens();
       const active = await resolveActiveGitHubToken();
-      console.log(`\n🔑 Tokens de GitHub Almacenados en ISyMCP (~/.codex-web-http/secrets/github-tokens.json):\n`);
+      console.log(`\n🔑 Tokens de GitHub Almacenados en ISyMCP (${githubTokensPath()}):\n`);
       if (stored.length === 0) {
         console.log(`  (No hay tokens en el almacén local.`);
         if (active.source === "gh_cli") {

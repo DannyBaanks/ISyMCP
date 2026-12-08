@@ -92,7 +92,7 @@ export const VIDEO_CARD_SCRIPT = String.raw`
   const byId = (id) => document.getElementById(id);
   const card = byId('cc-video-card');
   if (!card) return;
-  const embedded = window.parent !== window;
+  const { embedded } = ccApp;
   const status = byId('video-status');
   const library = byId('video-library');
   const result = byId('video-result');
@@ -107,65 +107,7 @@ export const VIDEO_CARD_SCRIPT = String.raw`
   let busy = false;
   let current = null;
   let attachment = null;
-  let connection;
-  let sequence = 0;
-  const requests = new Map();
-  const prefix = 'isymcp-video-' + Math.random().toString(36).slice(2) + '-';
-
-  if (embedded) window.addEventListener('message', (event) => {
-    if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return;
-    const message = event.data;
-    if (message.method === 'ui/notifications/tool-input' && message.params?.arguments?.tab === 'media') {
-      ccNavToTab('cc-media');
-    }
-    const request = requests.get(message.id);
-    if (!request) return;
-    requests.delete(message.id);
-    clearTimeout(request.timer);
-    if (message.error) request.reject(new Error('ChatGPT no pudo completar la solicitud.'));
-    else request.resolve(message.result);
-  });
-
-  function rpc(method, params, timeout = 75000) {
-    return new Promise((resolve, reject) => {
-      const id = prefix + (++sequence);
-      const timer = setTimeout(() => {
-        requests.delete(id);
-        reject(new Error('La conexión con ChatGPT tardó demasiado. Inténtalo de nuevo.'));
-      }, timeout);
-      requests.set(id, { resolve, reject, timer });
-      window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
-    });
-  }
-
-  function connect() {
-    connection ??= rpc('ui/initialize', {
-      protocolVersion: '2026-01-26',
-      appInfo: { name: 'ISyMCP', version: '1.1.0' }, appCapabilities: {},
-    }, 8000).then(() => window.parent.postMessage({
-      jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {},
-    }, '*')).catch((error) => { connection = undefined; throw error; });
-    return connection;
-  }
-
-  async function call(action, args) {
-    const name = 'isymcp_video_' + action;
-    let response;
-    if (!embedded) {
-      const res = await fetch('/api/control-center/video/' + action, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args),
-      });
-      if (res.status === 401) throw new Error('Inicia sesión en el panel para ver tus videos.');
-      response = await res.json();
-    } else if (typeof window.openai?.callTool === 'function') {
-      response = await window.openai.callTool(name, args);
-    } else {
-      await connect();
-      response = await rpc('tools/call', { name, arguments: args });
-    }
-    if (response?.isError) throw new Error(response.content?.[0]?.text || 'No se pudo completar la solicitud.');
-    return response;
-  }
+  const call = (action, args) => ccApp.call('isymcp_video_' + action, args, '/api/control-center/video/' + action);
 
   function time(seconds, precise = false) {
     const total = Math.floor(seconds);
@@ -290,8 +232,8 @@ export const VIDEO_CARD_SCRIPT = String.raw`
     feedback.textContent = 'Enviando la captura a ChatGPT…';
     const { label, image } = attachment;
     try {
-      await connect();
-      const response = await rpc('ui/message', {
+      await ccApp.connect();
+      const response = await ccApp.rpc('ui/message', {
         role: 'user', content: [
           { type: 'text', text: label + '\n' + text },
           { type: 'image', mimeType: 'image/jpeg', data: image.split(',')[1] },
@@ -323,7 +265,5 @@ export const VIDEO_CARD_SCRIPT = String.raw`
     ccNavToTab('cc-media');
     byId('video-card-heading').focus();
   });
-  if (embedded && typeof window.openai?.callTool !== 'function') void connect().catch(() => {});
-  if (window.openai?.toolInput?.tab === 'media') ccNavToTab('cc-media');
 })();
 `;

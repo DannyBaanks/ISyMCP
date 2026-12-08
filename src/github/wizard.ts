@@ -1,6 +1,6 @@
 // src/github/wizard.ts — Asistente interactivo paso a paso ("Windows Wizard style") para configurar tokens de GitHub.
 import readline from "node:readline";
-import { getGhCliToken, registerToken, validateGitHubToken, loadStoredTokens } from "./tokens";
+import { getGhCliToken, githubTokensPath, registerToken, validateGitHubToken, loadStoredTokens } from "./tokens";
 
 function ask(question: string, defaultValue = ""): Promise<string> {
   return new Promise((resolve) => {
@@ -115,7 +115,7 @@ export async function runGitHubTokenWizard(): Promise<void> {
   • Scopes:       ${reg.token.scopes.join(", ")}
   • Vigencia:     ${expStr}
   • Estado:       ${reg.token.active ? "ACTIVO (en uso)" : "Inactivo"}
-  • Archivo:      ~/.codex-web-http/secrets/github-tokens.json (0600)
+  • Archivo:      ${githubTokensPath()} (0600)
 
   Para ver tus tokens guardados:
     isymcp github tokens list

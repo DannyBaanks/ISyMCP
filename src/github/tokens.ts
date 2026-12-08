@@ -1,8 +1,8 @@
 // src/github/tokens.ts — Gestión segura y ciclo de vida de tokens de GitHub para ISyMCP.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
-import { join } from "node:path";
-import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { execSync } from "node:child_process";
+import { bridgeHome } from "../codex-sessions";
 
 export interface StoredGitHubToken {
   alias: string;
@@ -26,23 +26,18 @@ export interface TokenValidationResult {
   error?: string;
 }
 
-const SECRETS_DIR = join(homedir(), ".codex-web-http", "secrets");
-const TOKENS_FILE = join(SECRETS_DIR, "github-tokens.json");
-
-function ensureSecretsDir(): void {
-  if (!existsSync(SECRETS_DIR)) {
-    mkdirSync(SECRETS_DIR, { recursive: true, mode: 0o700 });
-  }
+export function githubTokensPath(): string {
+  return join(bridgeHome(), "secrets", "github-tokens.json");
 }
 
 /**
  * Carga todos los tokens almacenados en el almacén local cifrado/restringido (0600).
  */
 export function loadStoredTokens(): StoredGitHubToken[] {
-  ensureSecretsDir();
-  if (!existsSync(TOKENS_FILE)) return [];
+  const file = githubTokensPath();
+  if (!existsSync(file)) return [];
   try {
-    const raw = readFileSync(TOKENS_FILE, "utf8");
+    const raw = readFileSync(file, "utf8");
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -54,10 +49,11 @@ export function loadStoredTokens(): StoredGitHubToken[] {
  * Guarda la lista de tokens asegurando permisos estrictos 0600 (solo lectura/escritura del usuario).
  */
 export function saveStoredTokens(tokens: StoredGitHubToken[]): void {
-  ensureSecretsDir();
-  writeFileSync(TOKENS_FILE, JSON.stringify(tokens, null, 2), { mode: 0o600 });
+  const file = githubTokensPath();
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify(tokens, null, 2), { mode: 0o600 });
   try {
-    chmodSync(TOKENS_FILE, 0o600);
+    chmodSync(file, 0o600);
   } catch {}
 }
 
@@ -131,7 +127,7 @@ export function getGhCliToken(): string | null {
  * 2. Variables de entorno `ISYMCP_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`.
  * 3. Token del keyring local de `gh auth token`.
  */
-export async function resolveActiveGitHubToken(): Promise<{
+export async function resolveActiveGitHubToken(options: { fallbackOnExpired?: boolean; fallbackToCli?: boolean } = {}): Promise<{
   token: string | null;
   alias: string;
   source: "stored" | "env" | "gh_cli" | "none";
@@ -157,6 +153,10 @@ export async function resolveActiveGitHubToken(): Promise<{
         is_expired: false,
       };
     }
+    if (options.fallbackOnExpired === false) {
+      return { token: null, alias: activeStored.alias, source: "stored", login: activeStored.login,
+        scopes: [], expires_at: activeStored.expires_at, is_expired: true };
+    }
   }
 
   // 2. Env
@@ -173,7 +173,7 @@ export async function resolveActiveGitHubToken(): Promise<{
   }
 
   // 3. gh auth token
-  const cliToken = getGhCliToken();
+  const cliToken = options.fallbackToCli === false ? null : getGhCliToken();
   if (cliToken) {
     return {
       token: cliToken,

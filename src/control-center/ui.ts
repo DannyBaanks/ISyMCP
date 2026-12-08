@@ -1,6 +1,8 @@
 // src/control-center/ui.ts — Frontend interactivo para el ISyMCP Control Center.
 
 import { VIDEO_CARD_HTML, VIDEO_CARD_SCRIPT, VIDEO_CARD_STYLE } from "./video-card";
+import { CONTROL_CENTER_APP_BRIDGE } from "./app-bridge";
+import { GITHUB_CARD_HTML, GITHUB_CARD_SCRIPT, GITHUB_CARD_STYLE } from "./github-card";
 
 export const CONTROL_CENTER_STYLE = `
 .cc-root {
@@ -387,6 +389,7 @@ export const CONTROL_CENTER_STYLE = `
   box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.6);
 }
 ${VIDEO_CARD_STYLE}
+${GITHUB_CARD_STYLE}
 `;
 
 export function renderControlCenterView(): string {
@@ -398,7 +401,7 @@ export function renderControlCenterView(): string {
     <button data-target="cc-catalog">📖 Catálogo MCP</button>
     <button data-target="cc-monitor">🛰️ Monitor & Tareas</button>
     <button data-target="cc-tui">🖥️ AGY TUI Spawn</button>
-    <button data-target="cc-github">🐙 GitHub Suite</button>
+    <button data-target="cc-github">🐙 GitHub</button>
     <button data-target="cc-media">🎬 Video</button>
     <button data-target="cc-comfy">🎨 ComfyUI</button>
     <button data-target="cc-fuzz">⚡ Fuzz & Protocolo</button>
@@ -813,18 +816,7 @@ export function renderControlCenterView(): string {
 
     <!-- 5. GITHUB SUITE -->
     <section id="cc-github" class="cc-view">
-      <div class="cc-card">
-        <h3>GitHub Suite — Operaciones Autenticadas (DannyBaanks)</h3>
-        <p>Consulta cuota de API, repositorios, pull requests y estado de CI sin filtrar tokens a la interfaz.</p>
-
-        <div style="display:flex; gap:10px; margin-bottom:16px;">
-          <button class="btn btn-go" onclick="ccRunGithub('github.status')">Comprobar Estado & Rate Limit</button>
-          <button class="btn" onclick="ccRunGithub('github.whoami')">Ver Perfil Autenticado</button>
-          <button class="btn" onclick="ccRunGithub('github.prs', { owner: 'DannyBaanks', repo: 'chatgpt-http-mcp' })">Ver PRs de chatgpt-http-mcp</button>
-        </div>
-
-        <pre class="cc-output" id="cc-github-output">Haz clic en una opción para consultar GitHub.</pre>
-      </div>
+      ${GITHUB_CARD_HTML}
     </section>
 
     <section id="cc-media" class="cc-view">
@@ -1160,22 +1152,6 @@ async function ccSpawnTui(ev) {
   }
 }
 
-async function ccRunGithub(action, args = {}) {
-  const out = document.getElementById('cc-github-output');
-  out.textContent = 'Consultando GitHub (' + action + ')...';
-  try {
-    const res = await fetch('/api/control-center/dispatch', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action, arguments: args })
-    });
-    const data = await res.json();
-    out.textContent = JSON.stringify(data, null, 2);
-  } catch (err) {
-    out.textContent = 'Error: ' + err.message;
-  }
-}
-
 async function ccRunMedia(action, args = {}) {
   const out = document.getElementById('cc-media-output');
   out.textContent = 'Consultando inventario multimedia...';
@@ -1422,7 +1398,10 @@ document.getElementById('cc-cli-custom-input')?.addEventListener('keydown', (ev)
 
 // Auto-inicio de dashboard en vista inicial
 setTimeout(ccRefreshOverview, 100);
+${CONTROL_CENTER_APP_BRIDGE}
 ${VIDEO_CARD_SCRIPT}
+${GITHUB_CARD_SCRIPT}
+ccApp.start();
 
 `;
 
