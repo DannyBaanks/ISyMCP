@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createChat } from "../src/chats";
 import { handleChatApi, startPanel } from "../src/panel";
+import { bridgeAuthHeaders } from "../src/local-guard";
 
 const originalHome = process.env.CODEX_WEB_HTTP_HOME;
 const directories: string[] = [];
@@ -79,10 +80,11 @@ test("panel native request never forwards the prompt to the legacy bridge", asyn
 });
 
 test("panel exposes the gate behind its existing local origin checks", async () => {
+  process.env.CODEX_WEB_HTTP_HOME = privateHome();
   const panel = startPanel(0, "59999");
   try {
     const url = new URL("/api/native-browser/status", panel.url);
-    const response = await fetch(url);
+    const response = await fetch(url, { headers: bridgeAuthHeaders() });
     expect(response.headers.get("content-type")).toContain("application/json");
     expect((await response.json()).ready).toBe(false);
     expect((await fetch(url, { headers: { origin: "https://example.com" } })).status).toBe(403);

@@ -1,7 +1,50 @@
 // src/github/cli.ts — Router y manejador de subcomandos para `isymcp github ...`.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, mkdirSync, mkdtempSync, openSync } from "node:fs";
+import { join } from "node:path";
+import { bridgeHome } from "../codex-sessions";
+import { bridgeAuthHeaders } from "../local-guard";
+import type { QueueService } from "../monitor/queue";
 import { loadStoredTokens, resolveActiveGitHubToken, setActiveToken, removeToken, validateGitHubToken } from "./tokens";
 import { callGitHubApi, dispatchWorkflow, runGhCli } from "./client";
 import { runGitHubTokenWizard } from "./wizard";
+
+export async function deliverCiAlert(port: string, alert: Parameters<QueueService["submitAlertTask"]>[0]): Promise<void> {
+  const portNumber = Number(port);
+  if (!/^\d{1,5}$/.test(port) || portNumber < 1 || portNumber > 65535) {
+    throw new Error("Puerto del monitor inválido");
+  }
+  const headers = bridgeAuthHeaders({ "Content-Type": "application/json" });
+  let response: Response;
+  try {
+    response = await fetch(`http://127.0.0.1:${portNumber}/isymcp/monitor/alert`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(alert),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ConnectionRefused" && code !== "ECONNREFUSED") throw error;
+    // With no listener, the request cannot already have inserted the alert.
+    const { openBridgeMonitorStack } = await import("../remote-monitor");
+    const { db, queue } = openBridgeMonitorStack();
+    try {
+      if (!queue.submitAlertTask(alert).accepted) throw new Error("La cola local rechazó la alerta de CI");
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`El monitor rechazó la alerta de CI (HTTP ${response.status})`);
+  }
+  const result = await response.json().catch(() => null) as { accepted?: unknown } | null;
+  if (result?.accepted !== true) throw new Error("El monitor no confirmó la alerta de CI");
+}
 
 function printHelp(): void {
   console.log(`
@@ -312,9 +355,8 @@ export async function githubCommand(sub?: string, args: string[] = []): Promise<
     const prNumber = args[2] || "";
     if (!runId) return 1;
 
-    let finished = false;
     let attempts = 0;
-    while (!finished && attempts < 360) {
+    while (attempts < 360) {
       await new Promise((r) => setTimeout(r, 8000));
       attempts++;
       try {
@@ -329,7 +371,6 @@ export async function githubCommand(sub?: string, args: string[] = []): Promise<
         }>(`/repos/DannyBaanks/chatgpt-http-mcp/actions/runs/${runId}`);
 
         if (res.ok && res.data && res.data.status === "completed") {
-          finished = true;
           const conclusion = res.data.conclusion ?? "completed";
           const wfName = res.data.name ?? "CI";
           const repo = res.data.repository?.full_name ?? "DannyBaanks/chatgpt-http-mcp";
@@ -345,28 +386,20 @@ export async function githubCommand(sub?: string, args: string[] = []): Promise<
           };
 
           try {
-            const postRes = await fetch(`http://127.0.0.1:${port}/isymcp/monitor/alert`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(alertPayload),
-            });
-            if (postRes.ok) return 0;
-          } catch {
-            const { openBridgeMonitorStack } = await import("../remote-monitor");
-            const { db, queue } = openBridgeMonitorStack();
-            try {
-              queue.submitAlertTask(alertPayload);
-            } finally {
-              db.close();
-            }
+            await deliverCiAlert(port, alertPayload);
+          } catch (error) {
+            console.error(`✗ No se pudo entregar la alerta de CI: ${(error as Error).message}`);
+            return 1;
           }
+          console.log(`✓ Alerta entregada para el run #${runId} (${conclusion}).`);
           return 0;
         }
       } catch {
         // reintentar en el siguiente ciclo
       }
     }
-    return 0;
+    console.error(`✗ Se agotó la espera del run #${runId} sin confirmar su conclusión.`);
+    return 1;
   }
 
   if (sub === "watch-ci" || sub === "watch-run") {
@@ -392,15 +425,28 @@ export async function githubCommand(sub?: string, args: string[] = []): Promise<
     }
 
     if (detach) {
-      const { spawn } = await import("node:child_process");
       const scriptPath = process.argv[1];
-      const child = spawn(process.execPath, [scriptPath, "github", "_watch_worker", String(runId), String(port), prNumber], {
-        detached: true,
-        stdio: "ignore",
-      });
+      const runDir = join(bridgeHome(), "run");
+      mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      const logPath = join(mkdtempSync(join(runDir, "github-watch-")), "watch.log");
+      const logFd = openSync(logPath, "wx", 0o600);
+      let child;
+      try {
+        child = spawn(process.execPath, [scriptPath, "github", "_watch_worker", String(runId), String(port), prNumber], {
+          detached: true,
+          stdio: ["ignore", logFd, logFd],
+        });
+        await once(child, "spawn");
+      } catch (error) {
+        console.error(`✗ No se pudo iniciar el watcher de CI: ${(error as Error).message}`);
+        return 1;
+      } finally {
+        closeSync(logFd);
+      }
       child.unref();
       console.log(`\n🐙 [isymcp:github] Watcher iniciado en proceso hijo desacoplado (PID ${child.pid}).`);
       console.log(`  • Run ID monitoreado: #${runId}${prNumber ? ` (PR #${prNumber})` : ""}`);
+      console.log(`  • Registro:            ${logPath}`);
       console.log(`  • Destino de alerta:  http://127.0.0.1:${port}/isymcp/monitor/alert (SQLite WAL)`);
       console.log(`  • Comportamiento:     Cuando el CI termine, despertará reactivamente a Antigravity (wait-next) sin bloquear la consola.\n`);
       return 0;

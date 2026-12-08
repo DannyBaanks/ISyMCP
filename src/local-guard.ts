@@ -33,6 +33,7 @@ function allowedHosts(): Set<string> {
 }
 
 function hostnameOf(hostHeader: string): string | null {
+  if (!/^(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::\d+)?$/i.test(hostHeader)) return null;
   try {
     return new URL(`http://${hostHeader}`).hostname.toLowerCase();
   } catch {
@@ -62,6 +63,10 @@ export interface GuardOptions {
    * ademas de la cabecera x-isymcp-token (usado por el panel web).
    */
   allowCookie?: boolean;
+  /** Acepta Authorization: Bearer con el mismo token local en transportes MCP. */
+  allowBearer?: boolean;
+  /** Orígenes web adicionales explícitos (p. ej. https://chatgpt.com). */
+  additionalOrigins?: readonly string[];
 }
 
 /** Hash opaco derivado del token para la cookie de sesion del panel (no reversible). */
@@ -193,11 +198,14 @@ export function guardLocalRequest(req: Request, options: GuardOptions = {}): Res
   if (origin !== null) {
     let originHost: string | null = null;
     try {
-      originHost = origin === "null" ? null : new URL(origin).hostname.toLowerCase();
+      const parsed = new URL(origin);
+      if (parsed.origin === origin && (parsed.protocol === "https:" || parsed.protocol === "http:")) {
+        originHost = parsed.hostname;
+      }
     } catch {
       originHost = null;
     }
-    if (!originHost || !allowed.has(originHost)) {
+    if (!originHost || (!allowed.has(originHost) && !options.additionalOrigins?.includes(origin))) {
       return forbidden("forbidden_origin", `Origin no permitido: ${origin}`);
     }
   }
@@ -221,6 +229,10 @@ export function guardLocalRequest(req: Request, options: GuardOptions = {}): Res
       );
     }
     let matched = tokenMatches(req.headers.get(TOKEN_HEADER), expected);
+    if (!matched && options.allowBearer) {
+      const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+      matched = tokenMatches(bearer ?? null, expected);
+    }
     if (!matched && options.allowCookie) {
       const cookieHeader = req.headers.get("cookie") ?? "";
       const expectedCookie = panelSessionCookie(expected);

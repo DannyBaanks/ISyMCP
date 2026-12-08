@@ -1,20 +1,30 @@
 // tests/mcp-http-server.test.ts — Pruebas de integración para el servidor MCP Streamable HTTP (SSE) de CC-04
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type http from "node:http";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { createMcpHttpServer } from "../src/mcp/http-server";
 
 describe("CC-04 — MCP Streamable HTTP (SSE) Suite", () => {
-  const TEST_PORT = 8795;
+  const token = "isymcp-mcp-http-test-token";
+  const headers = { Authorization: `Bearer ${token}` };
+  let previousToken: string | undefined;
+  let TEST_PORT: number;
   let server: http.Server;
 
   beforeAll(async () => {
-    server = createMcpHttpServer(TEST_PORT, "127.0.0.1");
+    previousToken = process.env.CODEX_WEB_HTTP_TOKEN;
+    process.env.CODEX_WEB_HTTP_TOKEN = token;
+    server = createMcpHttpServer(0, "127.0.0.1");
     await new Promise<void>((resolve) => {
-      server.listen(TEST_PORT, "127.0.0.1", () => resolve());
+      server.listen(0, "127.0.0.1", () => resolve());
     });
+    TEST_PORT = (server.address() as { port: number }).port;
   });
 
   afterAll(async () => {
+    if (previousToken === undefined) delete process.env.CODEX_WEB_HTTP_TOKEN;
+    else process.env.CODEX_WEB_HTTP_TOKEN = previousToken;
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
@@ -66,6 +76,7 @@ describe("CC-04 — MCP Streamable HTTP (SSE) Suite", () => {
     const controller = new AbortController();
     const res = await fetch(`http://127.0.0.1:${TEST_PORT}/sse`, {
       signal: controller.signal,
+      headers,
     });
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/event-stream");
@@ -92,11 +103,35 @@ describe("CC-04 — MCP Streamable HTTP (SSE) Suite", () => {
   it("SSE-05: Petición POST a /messages sin sessionId válido es rechazada", async () => {
     const res = await fetch(`http://127.0.0.1:${TEST_PORT}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
     expect(res.status).toBe(400);
     const body = (await res.json()) as any;
     expect(body.error).toBe("invalid_session");
+  });
+
+  it("exige credenciales en ambos tramos del transporte", async () => {
+    const base = `http://127.0.0.1:${TEST_PORT}`;
+    expect((await fetch(`${base}/sse`, { signal: AbortSignal.timeout(1000) })).status).toBe(401);
+    expect((await fetch(`${base}/messages`, { method: "POST" })).status).toBe(401);
+
+    const preflight = await fetch(`${base}/sse`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://chatgpt.com" },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("https://chatgpt.com");
+
+    const client = new Client({ name: "local-test", version: "1" });
+    try {
+      await client.connect(new SSEClientTransport(new URL(`${base}/sse`), {
+        requestInit: { headers: { "x-isymcp-token": token } },
+      }));
+      const catalog = await client.listTools(undefined, { timeout: 2000 });
+      expect(catalog.tools.map((tool) => tool.name)).toContain("isymcp_get_console_log");
+    } finally {
+      await client.close();
+    }
   });
 });

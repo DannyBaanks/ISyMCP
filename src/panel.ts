@@ -13,7 +13,7 @@ import { processMatches, processMatchesTable } from "./platform/process";
 import { bridgeAuthHeaders, bridgeToken, guardLocalRequest, panelSessionCookie } from "./local-guard";
 import { readLatestCanary, type CanaryResult } from "./canary";
 import { canaryScheduled, listCodexTasks, type CodexTaskView } from "./codex-tasks";
-import { chatPath, createChat, listChats, loadChat, publicChat, saveChat, MAX_DRAFT_LENGTH } from "./chats";
+import { chatPath, createChat, editChat, listChats, loadChat, publicChat, MAX_DRAFT_LENGTH } from "./chats";
 import { CHAT_SCRIPT, CHAT_STYLE, renderChatView } from "./panel-chat";
 import { apply as harnessApply, detect as harnessDetect, plan as harnessPlan, type HarnessAction } from "./harness";
 import type { SystemMetrics } from "./metrics";
@@ -941,11 +941,11 @@ export function startPanel(port = 8798, bridgePort = process.env.CODEX_WEB_HTTP_
         return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
       }
 
-      // 7. Endpoints de la API (/api/*): mutaciones y lecturas
+      // 7. Las lecturas y mutaciones de la API comparten la autenticación de la UI.
+      if (!url.pathname.startsWith("/api/")) return apiError(404, "not_found", "ruta desconocida");
       const isMutating = req.method !== "GET" && req.method !== "HEAD";
-      const requireToken = authStrict && isMutating;
       const denied = guardLocalRequest(req, {
-        requireToken,
+        requireToken: authStrict,
         allowCookie: true,
         requireJsonBody: isMutating,
         loopbackOnly: true,
@@ -966,8 +966,7 @@ export function startPanel(port = 8798, bridgePort = process.env.CODEX_WEB_HTTP_
         const body = (await req.json().catch(() => ({}))) as { action?: string };
         return Response.json(runPanelAction(String(body.action ?? "")));
       }
-      const state = await buildPanelState(bridgePort);
-      if (url.pathname === "/api/state") return Response.json(state);
+      if (url.pathname === "/api/state") return Response.json(await buildPanelState(bridgePort));
 
       return apiError(404, "not_found", "ruta desconocida");
     },
@@ -1026,18 +1025,18 @@ export async function handleChatApi(req: Request, url: URL, bridgePort: string):
     if (body.draft.length > MAX_DRAFT_LENGTH) return apiError(400, "chat_draft_too_long", `el borrador supera ${MAX_DRAFT_LENGTH} caracteres`);
     if (Object.hasOwn(body, "revision") && (!Number.isSafeInteger(body.revision) || (body.revision as number) < 1))
       return apiError(400, "chat_bad_draft_revision", "revision debe ser un entero positivo");
-    // Re-read after awaiting the body: pagehide may overtake a queued write.
-    const latest = loadChat(id);
-    if (!latest) return apiError(404, "chat_not_found", "chat desconocido");
-    const currentRevision = latest.draft_revision ?? 0;
     const incomingRevision = body.revision as number | undefined;
-    if ((incomingRevision === undefined && currentRevision > 0) ||
-        (incomingRevision !== undefined && incomingRevision <= currentRevision))
-      return Response.json({ draft: latest.draft ?? "", revision: currentRevision, stale: true }, { status: 409 });
-    latest.draft = body.draft;
-    latest.draft_revision = incomingRevision ?? currentRevision + 1;
-    saveChat(latest);
-    return Response.json({ draft: latest.draft, revision: latest.draft_revision });
+    const draft = body.draft;
+    return editChat(id, (latest, save) => {
+      const currentRevision = latest.draft_revision ?? 0;
+      if ((incomingRevision === undefined && currentRevision > 0) ||
+          (incomingRevision !== undefined && incomingRevision <= currentRevision))
+        return Response.json({ draft: latest.draft ?? "", revision: currentRevision, stale: true }, { status: 409 });
+      latest.draft = draft;
+      latest.draft_revision = incomingRevision ?? currentRevision + 1;
+      save();
+      return Response.json({ draft: latest.draft, revision: latest.draft_revision });
+    }) ?? apiError(404, "chat_not_found", "chat desconocido");
   }
   if (m[2] === "/config") {
     if (req.method !== "POST") return apiError(405, "method_not_allowed", "POST");
@@ -1045,17 +1044,21 @@ export async function handleChatApi(req: Request, url: URL, bridgePort: string):
     if (!body || typeof body.tools_enabled !== "boolean") return apiError(400, "chat_bad_request", "se espera {tools_enabled, session_fp}");
     if (Object.hasOwn(body, "session_fp") && body.session_fp !== null && typeof body.session_fp !== "string")
       return apiError(400, "tools_session_unknown", "elige una sesion existente");
-    const fp = Object.hasOwn(body, "session_fp") ? (typeof body.session_fp === "string" ? body.session_fp : null) : chat.session_fp;
-    const session = fp ? listUserSessions().find((x) => x.fp === fp) : undefined;
-    if (fp && !session) return apiError(400, "tools_session_unknown", "elige una sesion existente");
-    if (body.tools_enabled && session && isExpired(session)) return apiError(400, "tools_session_expired",
-      "esa sesion caduco; crea otra con isymcp session mint");
-    if (body.tools_enabled && !session) return apiError(400, "tools_session_unknown", "elige una sesion existente");
-    chat.tools_enabled = body.tools_enabled;
-    chat.session_fp = fp;
-    chat.updated_at = new Date().toISOString();
-    saveChat(chat);
-    return Response.json(publicChat(chat, false));
+    const sessionFp = Object.hasOwn(body, "session_fp") ? (typeof body.session_fp === "string" ? body.session_fp : null) : undefined;
+    const toolsEnabled = body.tools_enabled;
+    return editChat(id, (latest, save) => {
+      const fp = sessionFp === undefined ? latest.session_fp : sessionFp;
+      const session = fp ? listUserSessions().find((x) => x.fp === fp) : undefined;
+      if (fp && !session) return apiError(400, "tools_session_unknown", "elige una sesion existente");
+      if (toolsEnabled && session && isExpired(session)) return apiError(400, "tools_session_expired",
+        "esa sesion caduco; crea otra con isymcp session mint");
+      if (toolsEnabled && !session) return apiError(400, "tools_session_unknown", "elige una sesion existente");
+      latest.tools_enabled = toolsEnabled;
+      latest.session_fp = fp;
+      latest.updated_at = new Date().toISOString();
+      save();
+      return Response.json(publicChat(latest, false));
+    }) ?? apiError(404, "chat_not_found", "chat desconocido");
   }
   if (req.method !== "POST") return apiError(405, "method_not_allowed", "POST");
   const body = (await req.json().catch(() => null)) as { message?: unknown; browser?: unknown } | null;

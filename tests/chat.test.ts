@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config";
 import { chatPath, chatsDir, createChat, listChats, loadChat, publicChat, MAX_DRAFT_LENGTH } from "../src/chats";
 import { chatStatus, isProviderBlock, runChatTurn } from "../src/chat-turn";
@@ -114,6 +115,35 @@ class FakeChatGPT {
 }
 
 describe("registro de chats", () => {
+  test("dos procesos conservan ambas actualizaciones al escribir el mismo chat", async () => {
+    const chat = createChat();
+    const write = (title: string) => Bun.spawn([process.execPath, "-e", `
+      import { editChat } from "./src/chats.ts";
+      for (let i = 0; i < 4; i++) {
+        const written = editChat(${JSON.stringify(chat.id)}, (current, save) => {
+          const draft = current.draft ?? "";
+          Bun.sleepSync(15);
+          current.draft = draft + ${JSON.stringify(title)};
+          save();
+          return true;
+        });
+        if (!written) throw new Error("No se encontró el chat de prueba");
+      }
+    `], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: { ...process.env, CODEX_WEB_HTTP_HOME: home },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+
+    const writers = [write("a"), write("b")];
+    for (const writer of writers) {
+      const [code, stderr] = await Promise.all([writer.exited, new Response(writer.stderr).text()]);
+      expect(code, stderr).toBe(0);
+    }
+    expect(loadChat(chat.id)?.draft?.split("").sort().join("")).toBe("aaaabbbb");
+  }, 20_000);
+
   test("T8 chat_id arbitrario no escapa del registro", async () => {
     for (const bad of ["../codex-sessions", "c_../../x", "c_ZZZZ", "", "c_0123456789abcdef/../../x"]) {
       expect(chatPath(bad)).toBeNull();

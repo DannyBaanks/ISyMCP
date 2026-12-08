@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BRIDGE_AUTH_HINT, buildPanelState, renderMain, startPanel } from "../src/panel";
+import { createChat, saveChat } from "../src/chats";
+import { bridgeAuthHeaders } from "../src/local-guard";
 
 let home: string;
 let bridge: ReturnType<typeof Bun.serve>;
@@ -58,11 +60,11 @@ describe("panel sin / con token del bridge", () => {
     expect(state.serverAuth).toBe("ok");
   });
 
-  test("/api/chat/status sin token da un error accionable", async () => {
+  test("/api/chat/status con token local distinto al del bridge da un error accionable", async () => {
     delete process.env.CODEX_WEB_HTTP_TOKEN;
     const panel = startPanel(0, String(bridge.port));
     try {
-      const res = await fetch(`http://127.0.0.1:${panel.port}/api/chat/status`);
+      const res = await fetch(`http://127.0.0.1:${panel.port}/api/chat/status`, { headers: bridgeAuthHeaders() });
       expect(res.status).toBe(502);
       const body = (await res.json()) as { error: { type: string; message: string } };
       expect(body.error.type).toBe("bridge_unauthorized");
@@ -76,9 +78,35 @@ describe("panel sin / con token del bridge", () => {
     process.env.CODEX_WEB_HTTP_TOKEN = TOKEN;
     const panel = startPanel(0, String(bridge.port));
     try {
-      const res = await fetch(`http://127.0.0.1:${panel.port}/api/chat/status`);
+      const res = await fetch(`http://127.0.0.1:${panel.port}/api/chat/status`, { headers: bridgeAuthHeaders() });
       expect(res.status).toBe(200);
       expect(((await res.json()) as { phase: string }).phase).toBe("idle");
+    } finally {
+      panel.stop(true);
+    }
+  });
+
+  test("solo una sesión o token válido puede leer chats, borradores y sesiones", async () => {
+    process.env.CODEX_WEB_HTTP_TOKEN = TOKEN;
+    const chat = createChat();
+    saveChat({ ...chat, draft: "borrador privado", draft_revision: 1 });
+    const panel = startPanel(0, String(bridge.port));
+    try {
+      const url = (path: string) => new URL(path, panel.url);
+      expect((await fetch(url("/ready"))).status).toBe(200);
+      for (const path of ["/api/chats", `/api/chats/${chat.id}`, "/api/chat/status", "/api/sessions"]) {
+        expect((await fetch(url(path))).status).toBe(401);
+      }
+      const login = await fetch(url("/api/login"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: TOKEN }),
+      });
+      expect(login.status).toBe(200);
+      const cookie = login.headers.get("set-cookie")!.split(";", 1)[0]!;
+      const detail = await fetch(url(`/api/chats/${chat.id}`), { headers: { cookie } });
+      expect(detail.status).toBe(200);
+      expect(await detail.json()).toMatchObject({ id: chat.id, draft: "borrador privado" });
     } finally {
       panel.stop(true);
     }

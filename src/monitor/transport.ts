@@ -1,5 +1,5 @@
 // src/monitor/transport.ts — MonitorRemoteTransport: superficie HTTP/MCP del monitor (loopback, guard local).
-// (Movido sin cambios desde src/remote-monitor.ts, 2026-11-12.)
+import { hmacHex, safeEqualHex } from "../crypto";
 import { guardLocalRequest } from "../local-guard";
 import { LeaseAuthority } from "./authority";
 import { QueueService } from "./queue";
@@ -16,7 +16,7 @@ export class MonitorRemoteTransport {
   private readonly queue: QueueService;
   private readonly authority: LeaseAuthority;
 
-  constructor(queue: QueueService, authority: LeaseAuthority) {
+  constructor(queue: QueueService, authority: LeaseAuthority, private readonly githubWebhookSecret?: string) {
     this.queue = queue;
     this.authority = authority;
   }
@@ -101,10 +101,12 @@ export class MonitorRemoteTransport {
    */
   public async handleHttpRequest(req: Request): Promise<Response> {
     const url = new URL(req.url);
+    const internalAlert = req.method === "POST" && url.pathname === "/isymcp/monitor/alert";
+    const githubWebhook = req.method === "POST" && url.pathname === "/isymcp/monitor/webhook/github";
     // Misma guarda que el resto de superficies locales: Host loopback, Origin
     // permitido y POST application/json. Sin esto, una pagina web podria hacer
     // POST simple (CSRF) al submit del monitor.
-    const denied = guardLocalRequest(req, { requireJsonBody: true });
+    const denied = guardLocalRequest(req, { requireJsonBody: true, requireToken: internalAlert });
     if (denied) return denied;
     if (req.method === "GET" && url.pathname === "/ready") {
       return Response.json({ ok: true, service: "isymcp-remote-monitor", pid: process.pid }, { status: 200 });
@@ -123,10 +125,26 @@ export class MonitorRemoteTransport {
       );
     }
 
-    if (req.method === "POST" && (url.pathname === "/isymcp/monitor/alert" || url.pathname === "/isymcp/monitor/webhook/github")) {
+    if (internalAlert || githubWebhook) {
       let body: Record<string, unknown>;
       try {
-        body = (await req.json()) as Record<string, unknown>;
+        if (githubWebhook) {
+          const secret = this.githubWebhookSecret;
+          if (!secret) return Response.json({ accepted: false, reason: "github_webhook_disabled" }, { status: 503 });
+          const signature = req.headers.get("x-hub-signature-256") ?? "";
+          if (!/^sha256=[0-9a-f]{64}$/.test(signature)) {
+            return Response.json({ accepted: false, reason: "github_invalid_signature" }, { status: 401 });
+          }
+          const rawBody = new Uint8Array(await req.arrayBuffer());
+          if (!safeEqualHex(signature, `sha256=${hmacHex(secret, rawBody)}`)) {
+            return Response.json({ accepted: false, reason: "github_invalid_signature" }, { status: 401 });
+          }
+          if (req.headers.get("x-github-event") !== "workflow_run") return new Response(null, { status: 204 });
+          body = JSON.parse(new TextDecoder().decode(rawBody)) as Record<string, unknown>;
+        } else {
+          body = (await req.json()) as Record<string, unknown>;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("expected JSON object");
       } catch {
         return Response.json(
           { accepted: false, state: "DENIED", reason: "invalid_json_body" },
@@ -134,9 +152,12 @@ export class MonitorRemoteTransport {
         );
       }
 
-      if (url.pathname === "/isymcp/monitor/webhook/github") {
-        const ghEvent = req.headers.get("x-github-event") || "workflow_run";
-        const workflowRun = (body.workflow_run || body) as Record<string, any>;
+      if (githubWebhook) {
+        const workflowRun = body.workflow_run as Record<string, unknown> | null;
+        if (!workflowRun || typeof workflowRun.id !== "number") {
+          return Response.json({ accepted: false, reason: "github_invalid_workflow_run" }, { status: 400 });
+        }
+        if (workflowRun.status !== "completed") return new Response(null, { status: 204 });
         const repoName = (body.repository as any)?.full_name || "repository";
         const workflowName = workflowRun.name || "CI";
         const conclusion = workflowRun.conclusion || workflowRun.status || "completed";
@@ -146,7 +167,7 @@ export class MonitorRemoteTransport {
 
         const alertRes = this.queue.submitAlertTask({
           source: "github",
-          event: ghEvent,
+          event: "workflow_run",
           title: `GitHub CI [${repoName}]`,
           summary: `Workflow '${workflowName}' #${runId} on ${branch} finished: ${conclusion}`,
           metadata: { repo: repoName, workflow: workflowName, run_id: runId, conclusion, branch, url: htmlUrl },
