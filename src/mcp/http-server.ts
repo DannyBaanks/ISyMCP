@@ -3,36 +3,50 @@
 import http from "node:http";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { createReadOnlyMcpServer } from "./readonly";
-import { guardLocalRequest } from "../local-guard";
+import { guardLocalRequest, TOKEN_HEADER } from "../local-guard";
 
 const PORT = Number(process.env.ISYMCP_MCP_HTTP_PORT || 8794);
 const HOST = "127.0.0.1";
+const CHATGPT_ORIGINS = ["https://chatgpt.com"];
 
 export function createMcpHttpServer(port = PORT, host = HOST): http.Server {
   const sessions = new Map<string, { transport: SSEServerTransport; server: any }>();
+  const base = `http://${host}:${port}`;
 
   const server = http.createServer(async (req, res) => {
-    // 1. Guard de seguridad de red en loopback (DNS rebinding, host injection, forbidden origins)
-    const url = new URL(req.url ?? "/", `http://${host}:${port}`);
-    const hostHeader = req.headers.host ?? "";
-    const originHeader = (req.headers.origin as string) ?? "";
-
-    if (!hostHeader.startsWith("127.0.0.1") && !hostHeader.startsWith("localhost")) {
-      res.writeHead(403, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "forbidden_host", message: "Acceso exclusivo en loopback" }));
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", base);
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    const health = req.method === "GET" && url.pathname === "/health";
+    const headers = new Headers({ host: req.headers.host ?? "" });
+    for (const name of ["origin", "authorization", TOKEN_HEADER]) {
+      const value = req.headers[name];
+      if (typeof value === "string") headers.set(name, value);
+    }
+    // Validate only request metadata here. The SDK consumes the original POST body.
+    const denied = guardLocalRequest(new Request(base, { headers }), {
+      loopbackOnly: true,
+      additionalOrigins: CHATGPT_ORIGINS,
+      requireToken: !health && req.method !== "OPTIONS",
+      allowBearer: true,
+    });
+    if (denied) {
+      res.writeHead(denied.status, { "Content-Type": "application/json" });
+      const { error } = await denied.json() as { error: { type: string; message: string } };
+      res.end(JSON.stringify({ error: error.type, message: error.message }));
       return;
     }
 
-    if (originHeader && !originHeader.includes("127.0.0.1") && !originHeader.includes("localhost") && !originHeader.includes("chatgpt.com")) {
-      res.writeHead(403, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "forbidden_origin", message: "Origin no autorizado" }));
-      return;
-    }
-
-    // Cabeceras CORS seguras para ChatGPT
-    res.setHeader("Access-Control-Allow-Origin", originHeader || "*");
+    const origin = headers.get("origin");
+    res.setHeader("Vary", "Origin");
+    if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", `Content-Type, Authorization, MCP-Protocol-Version, ${TOKEN_HEADER}`);
+    res.setHeader("Cache-Control", "no-store");
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -41,7 +55,7 @@ export function createMcpHttpServer(port = PORT, host = HOST): http.Server {
     }
 
     // 2. Health check
-    if (req.method === "GET" && url.pathname === "/health") {
+    if (health) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -78,7 +92,7 @@ export function createMcpHttpServer(port = PORT, host = HOST): http.Server {
 
       sessions.set(sessionId, { transport, server: mcpServer });
 
-      req.on("close", () => {
+      res.once("close", () => {
         sessions.delete(sessionId);
       });
 

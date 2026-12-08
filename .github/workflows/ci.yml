@@ -80,6 +80,9 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - name: Dependency audit
+        run: bun audit
+
       - name: Tests
         run: bun test
 

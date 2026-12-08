@@ -630,6 +630,13 @@ app (estado de un medio, etc.) no contamina la sesión: eres el operador, no el 
    abierto. El token de sesión de las herramientas `codex_*` (`isymcp session mint`) es otro
    mecanismo y no cambia.
 
+### Autenticación del panel, MCP HTTP y alertas del monitor
+
+- El panel requiere sesión o `x-isymcp-token` para leer y modificar datos de su API. `GET /ready` sirve para comprobar que está disponible.
+- El MCP HTTP de solo lectura (`bun run src/mcp/http-server.ts`) acepta `Authorization: Bearer` o `x-isymcp-token` con el token del bridge. Configura el cliente para enviar la cabecera al abrir el stream SSE y al enviar mensajes MCP. Los clientes de navegador deben usar un origen loopback o `https://chatgpt.com`.
+- Las alertas internas del monitor requieren `x-isymcp-token`. El propio `isymcp github watch-ci` lo adjunta. El modo desacoplado muestra la ruta del registro de entrega.
+- Para recibir webhooks de GitHub, configura el mismo secreto en GitHub y en `ISYMCP_GITHUB_WEBHOOK_SECRET` al arrancar el monitor. El monitor comprueba `X-Hub-Signature-256` sobre el cuerpo original y crea una alerta cuando el workflow ha terminado.
+
 ---
 
 ## 10. Solución de Problemas Frecuentes

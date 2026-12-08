@@ -33,6 +33,7 @@ const session = mintSession(ws, { label: "e2e-chat-tools", writable: true, ttlHo
 const logDir = join(homedir(), ".codex-web-http", "run");
 mkdirSync(logDir, { recursive: true });
 const env = { ...process.env, CODEX_WEB_HTTP_PORT: BRIDGE_PORT, CODEX_WEB_HTTP_CONNECTOR: "" };
+const headers = bridgeAuthHeaders({ "content-type": "application/json" }, env);
 const bridge = Bun.spawn(["bun", "run", join(ROOT, "src", "cli.ts")], {
   cwd: ROOT, env, stdin: "ignore", stdout: "ignore", stderr: openSync(join(logDir, "e2e-chat-tools-bridge.log"), "a"),
 });
@@ -42,7 +43,7 @@ const panel = Bun.spawn(["bun", "-e", `import { startPanel } from ${JSON.stringi
 const P = `http://127.0.0.1:${PANEL_PORT}`;
 async function api(path: string, body?: unknown) {
   const res = await fetch(`${P}${path}`, {
-    method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json" },
+    method: body === undefined ? "GET" : "POST", headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, json: (await res.json()) as Record<string, any> };
@@ -54,7 +55,7 @@ let pass = false;
 const t0 = Date.now();
 try {
   for (let i = 0; i < 60; i++) {
-    try { if ((await fetch(`http://127.0.0.1:${BRIDGE_PORT}/health`, { headers: bridgeAuthHeaders() })).ok && (await fetch(`${P}/api/chats`)).ok) break; } catch { /* arrancando */ }
+    try { if ((await fetch(`http://127.0.0.1:${BRIDGE_PORT}/health`, { headers })).ok && (await fetch(`${P}/ready`)).ok) break; } catch { /* arrancando */ }
     await Bun.sleep(500);
   }
   const chat = (await api("/api/chats", {})).json;

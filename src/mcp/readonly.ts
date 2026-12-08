@@ -93,6 +93,8 @@ export function createReadOnlyMcpServer(): McpServer {
   return server;
 }
 
-const server = createReadOnlyMcpServer();
-const transport = new StdioServerTransport();
-await server.connect(transport);
+if (import.meta.main) {
+  const server = createReadOnlyMcpServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
