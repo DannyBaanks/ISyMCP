@@ -945,7 +945,7 @@ export function startPanel(port = 8798, bridgePort = process.env.CODEX_WEB_HTTP_
       if (!url.pathname.startsWith("/api/")) return apiError(404, "not_found", "ruta desconocida");
       const isMutating = req.method !== "GET" && req.method !== "HEAD";
       const denied = guardLocalRequest(req, {
-        requireToken: authStrict,
+        requireToken: authStrict || url.pathname === "/api/control-center/github",
         allowCookie: true,
         requireJsonBody: isMutating,
         loopbackOnly: true,

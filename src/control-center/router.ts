@@ -8,6 +8,8 @@ import {
   getControlCenterProtocol,
   executeIsyMcpCli,
 } from "./service";
+import { handleVideoCardApi } from "./video";
+import { handleGitHubCardApi } from "./github";
 import type { ControlCenterDispatchRequest, CliExecutionRequest } from "./contracts";
 
 const CORS_HEADERS: Record<string, string> = {
@@ -27,6 +29,12 @@ export async function handleControlCenterApi(
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+
+  if (path === "/api/control-center/video/library" || path === "/api/control-center/video/preview") {
+    return handleVideoCardApi(req, path.endsWith("/library"));
+  }
+
+  if (path === "/api/control-center/github") return handleGitHubCardApi(req);
 
   // 1. Overview / Health
   if (path === "/api/control-center/overview" && req.method === "GET") {
