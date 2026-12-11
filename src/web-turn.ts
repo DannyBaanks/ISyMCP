@@ -584,7 +584,6 @@ async function sendWebTurnUnlocked(prompt: string, options: WebTurnOptions = {})
   const t0 = performance.now();
   const composerText = () => composer.innerText().catch(() => "");
   await waitConversationSettle(page);
-  if (await conversationFull(page)) throw conversationFullError();
   await options.beforeSubmit?.(page);
 
   const connector = options.connector ?? (process.env.CODEX_WEB_HTTP_CONNECTOR?.trim() || undefined);
@@ -738,8 +737,9 @@ async function sendWebTurnUnlocked(prompt: string, options: WebTurnOptions = {})
   // Se agoto el tiempo sin un turno nuevo estable y demostrado: captura vacia
   // (error nombrado aguas arriba), nunca "lo que mas se parezca".
   if (!proven) text = "";
-  if (!text.trim() && await conversationFull(page)) throw conversationFullError();
   if (!text.trim()) await dumpCaptureFailure(page);
+  // Despues del dump (evidencia) y fuera del bucle que el canario ejecuta.
+  if (!text.trim() && await conversationFull(page)) throw conversationFullError();
   const markdown = text.trim() ? await readLastAssistantMarkdown(page, text) : undefined;
   const finalSnapshot = await readLastAssistantSnapshot(page).catch(() => ({ id: "", text: "", thought: undefined }));
   return {
