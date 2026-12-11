@@ -59,6 +59,7 @@ export function errorKind(message: string): ChatErrorKind {
   if (type === "web_session_missing" || type === "web_session_expired") return "session";
   if (type === "web_page_crashed" || type === "web_browser_missing") return "browser";
   if (type === "web_capture_empty" || type === "web_no_response") return "capture";
+  if (type === "web_conversation_full") return "conversation_full";
   return "bridge";
 }
 
@@ -241,6 +242,7 @@ async function turnInsideLock(
       const text = kind === "session" ? "La sesion de ChatGPT no esta activa (cookies vencidas o faltantes)."
         : kind === "browser" ? "Chrome se cayo y no se pudo recuperar el turno."
           : kind === "capture" ? "ChatGPT no devolvio una respuesta legible a tiempo."
+          : kind === "conversation_full" ? "La conversacion de ChatGPT llego a su longitud maxima."
             : "El bridge local no completo el turno.";
       return fail(kind, text, detail);
     }

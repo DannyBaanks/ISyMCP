@@ -9,7 +9,7 @@
 // `--new` rota a la siguiente URL del pool.
 import { bridgeAuthHeaders } from "../../local-guard";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BRIDGE, RUN, serverUp } from "../services";
 import { status } from "./status";
 import type { CliModule } from "../module";
@@ -36,10 +36,10 @@ export function canonicalConversationUrl(raw: string | null | undefined): string
   }
 }
 
-function loadPool(): CliChatPool {
+function loadPool(path = CLI_CHAT_POOL): CliChatPool {
   try {
-    if (!existsSync(CLI_CHAT_POOL)) return { conversations: [] };
-    const data = JSON.parse(readFileSync(CLI_CHAT_POOL, "utf8")) as CliChatPool;
+    if (!existsSync(path)) return { conversations: [] };
+    const data = JSON.parse(readFileSync(path, "utf8")) as CliChatPool;
     if (!Array.isArray(data.conversations)) return { conversations: [] };
     const conversations = [...new Set(data.conversations.map((u) => canonicalConversationUrl(u)).filter((u): u is string => !!u))].slice(0, CLI_CHAT_POOL_SIZE);
     const current = canonicalConversationUrl(data.current ?? null);
@@ -49,11 +49,11 @@ function loadPool(): CliChatPool {
   }
 }
 
-function savePool(pool: CliChatPool): void {
-  mkdirSync(RUN, { recursive: true });
-  const tmp = `${CLI_CHAT_POOL}.tmp-${process.pid}`;
+function savePool(pool: CliChatPool, path = CLI_CHAT_POOL): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, `${JSON.stringify(pool, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, CLI_CHAT_POOL);
+  renameSync(tmp, path);
 }
 
 /** URL de la conversación actual del pool, si la hay (para el menú interactivo). */
@@ -119,6 +119,16 @@ function rememberConversationUrl(url: string | null | undefined): void {
   savePool({ conversations, current: canonical });
 }
 
+/** Saca del pool una conversación que ya no acepta turnos (longitud máxima). */
+export function forgetConversationUrl(url: string | null | undefined, poolPath = CLI_CHAT_POOL): void {
+  const canonical = canonicalConversationUrl(url ?? null);
+  if (!canonical) return;
+  const pool = loadPool(poolPath);
+  if (!pool.conversations.includes(canonical)) return;
+  const conversations = pool.conversations.filter((u) => u !== canonical);
+  savePool({ conversations, ...(pool.current && pool.current !== canonical ? { current: pool.current } : {}) }, poolPath);
+}
+
 export interface AskTurnResult {
   ok: boolean;
   text: string;
@@ -130,6 +140,8 @@ export interface AskTurnResult {
 export interface AskOptions {
   quiet?: boolean;
   onResult?: (r: AskTurnResult) => void;
+  /** Interno: ya se reintentó tras una conversación llena. */
+  retriedFull?: boolean;
 }
 
 export async function askChatGPT(message: string, fresh = false, opts: AskOptions = {}): Promise<boolean> {
@@ -143,7 +155,8 @@ export async function askChatGPT(message: string, fresh = false, opts: AskOption
     if (!opts.quiet) console.error(error);
     return false;
   }
-  const url = await pickConversationUrl(fresh);
+  // Tras una conversación llena se va directo a una nueva, sin otra URL del pool.
+  const url = opts.retriedFull ? null : await pickConversationUrl(fresh);
   const started = Date.now();
   const tty = !opts.quiet && !!process.stderr.isTTY;
   const paint = (code: string, text: string) => (tty && !process.env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text);
@@ -185,6 +198,14 @@ export async function askChatGPT(message: string, fresh = false, opts: AskOption
       opts.onResult?.({ ok: false, text: "", conversationUrl: url, error });
       if (!opts.quiet) console.error(error);
       return false;
+    }
+    if (!body.ok && body.reply?.meta?.kind === "conversation_full" && url && !opts.retriedFull) {
+      // El hilo del pool llegó a su longitud máxima: fuera del pool y un solo
+      // reintento en una conversación nueva (pool sin URL libre => el servidor la crea).
+      clearInterval(poll);
+      forgetConversationUrl(url);
+      if (!opts.quiet) console.error(paint("33", `· ${url} llegó a su longitud máxima; se quita del pool y se abre una conversación nueva`));
+      return askChatGPT(message, false, { ...opts, retriedFull: true });
     }
     rememberConversationUrl(body.chat?.conversation_url ?? url);
     opts.onResult?.({
