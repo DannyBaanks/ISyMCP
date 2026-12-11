@@ -23,7 +23,7 @@ export const MAX_MESSAGES = 200;
 export const MAX_DRAFT_LENGTH = 10_000;
 const SCHEMA = "isymcp.chat/1";
 
-export type ChatErrorKind = "provider_blocked" | "session" | "browser" | "bridge" | "unavailable" | "capture" | "tools_session";
+export type ChatErrorKind = "provider_blocked" | "session" | "browser" | "bridge" | "unavailable" | "capture" | "tools_session" | "conversation_full";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "error";

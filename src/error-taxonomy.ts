@@ -9,6 +9,7 @@ export const ERROR_STATUS: Record<string, number> = {
   web_session_missing: 401,
   web_session_expired: 401,
   web_connector_unavailable: 409,
+  web_conversation_full: 409,
   web_turn_submit_failed: 502,
   web_capture_empty: 504,
   web_no_response: 504,
