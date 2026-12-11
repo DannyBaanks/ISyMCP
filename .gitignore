@@ -9,3 +9,5 @@ node_modules/
 run/
 .test-tmp/
 dist/plugin/
+
+/.isymcp-duet
