@@ -1,0 +1,46 @@
+bun test v1.4.2 (744846f84)
+
+tests/media-contact-sheet.test.ts:
+(pass) sheet sampling is chronological, bounded and excludes interval endpoint [0.16ms]
+(pass) real sheet has 1920x1080 pixels and 16 ordered red/blue cells [1252.40ms]
+
+tests/media-catalog.test.ts:
+(pass) catalog exposes only a media filename on Windows, not its local path [1.57ms]
+(pass) media registration rejects changed, revoked and redirected assets [3.46ms]
+(pass) catalog accepts a TikTok receipt only when the final TikTok video identity is verified [0.70ms]
+
+tests/media-mcp.test.ts:
+(pass) provider rejects semantic errors, oversize and fake images [1.19ms]
+(pass) snapshot enforces revocation during work; service rejects overlap [47.39ms]
+(pass) media lookup distinguishes not-found/unprepared/ready and returns at most the selected verified sheet [1453.71ms]
+(pass) media lookup rejects invalid URLs, revoked assets and changed source bytes [3.55ms]
+(pass) real MCP stdio returns info and two inline audio images [950.45ms]
+[codex-web-http MCP] contract=native broker=/tmp/isymcp-main-icon-Ee0PvG/broker.sock sandbox=bwrap-read-only
+(pass) main Codex ISyMCP server advertises the same icon during MCP initialize [124.18ms]
+(pass) one deadline cancels a subprocess after earlier stages spent time [90.61ms]
+(pass) provider buffer refuses oversized bytes before JSON parsing [0.10ms]
+(pass) video provider must be explicitly configured [0.37ms]
+
+tests/media-unified.test.ts:
+(pass) media guidance checks prepared local results before starting an import [0.06ms]
+(pass) Codex ISyMCP combines original tools with token-free registered media [428.00ms]
+
+tests/media-transcription.test.ts:
+(pass) Media Transcription & Multimodal Manifest Suite > TR-01: parseTimestamp converts WebVTT and SRT formats correctly [0.11ms]
+(pass) Media Transcription & Multimodal Manifest Suite > TR-02: parseVtt parses cues, cleans tags, and computes word-level timestamps [0.31ms]
+(pass) Media Transcription & Multimodal Manifest Suite > TR-03: searchTimelineText finds query matches with precise intervals [0.18ms]
+(pass) Media Transcription & Multimodal Manifest Suite > TR-04: End-to-end extraction from generated MP4 with embedded subtitles and VMM [730.51ms]
+
+tests/media-audio.test.ts:
+(pass) local audio distinguishes silence, tone and pulse and returns real PNGs [615.98ms]
+(pass) audio scan chunks the complete requested range without gaps and keeps absolute segment times [321.27ms]
+(pass) audio segment windows and decoder support more than the old 60-second cap [160.15ms]
+(pass) graphs include only the requested audio window [396.40ms]
+(pass) audio activity segmentation returns stable windows around short and long silences [2.61ms]
+(pass) audio segment defaults preserve a 120ms pause as a boundary [198.31ms]
+(pass) audio analysis can inspect stereo channels independently and labels derived representation [432.39ms]
+
+ 27 pass
+ 0 fail
+ 240 expect() calls
+Ran 27 tests across 6 files. [7.28s]

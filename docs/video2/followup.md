@@ -1,0 +1,3 @@
+# Structured replication · 2026-12-11
+
+Before retrying with the same development clip, freeze this as a separate exploratory replication. Apply the original protocol and scoring unchanged with two procedural corrections in e934671. Constrain the final answer with answer.schema.json and serialize the concurrent calls on the restricted MCP adapter. The current tool description explicitly distinguishes the post-event context frame. Preserve all responses separately and compare strict scores within this replication only. It is the same clip, never a holdout. Stop if the client rejects the schema or quota is unavailable. No substitution of post-hoc numbers for strict outcomes.
