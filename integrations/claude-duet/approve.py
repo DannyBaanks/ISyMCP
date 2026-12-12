@@ -127,7 +127,7 @@ def cmd_grant(rest: list[str]) -> int:
         return 2
     if not 0 < hours <= server.GRANT_MAX_HOURS:
         sys.exit(f"horas fuera de rango (0 < h <= {server.GRANT_MAX_HOURS})")
-    uses = server.GRANT_MAX_USES
+    uses = server.GRANT_DEFAULT_USES
     if "--uses" in rest:
         uses = int(rest[rest.index("--uses") + 1])
         if not 0 < uses <= server.GRANT_MAX_USES:
@@ -137,14 +137,13 @@ def cmd_grant(rest: list[str]) -> int:
     server.STATE.mkdir(parents=True, exist_ok=True)
     g = {"hash": server._hash_code(token) if token else None, "open": is_open,
          "expires": time.time() + hours * 3600, "max_uses": uses, "uses": 0, "created": time.time()}
-    server.GRANT_FILE.write_text(json.dumps(g, indent=2))
-    server.GRANT_FILE.chmod(0o600)
+    server._write_grant_atomic(g)
     server.audit("grant_created", hours=hours, max_uses=uses, open=is_open)
-    print(f"Permiso temporal ACTIVO por {hours:g} h, máx. {uses} ejecuciones (codex y agy; mismos repos de repos.txt).")
+    print(f"Permiso temporal ACTIVO por {hours:g} h, máx. {uses} ejecuciones (agente local: edit_file/write_file/run_command + codex/agy; repos de repos.txt).")
     if is_open:
-        print("Modo abierto: Duet ejecuta sin token ni código mientras dure. Revócalo con grant off.")
+        print("Modo abierto: Duet edita y ejecuta código sin token ni código mientras dure. Revócalo con grant off o `isymcp duet off`.")
         return 0
-    print("TOKEN (se muestra una sola vez; pásalo a Duet en el campo grant de exec_request):")
+    print("TOKEN (se muestra una sola vez; pásalo a Duet en el campo grant):")
     print(token)
     return 0
 

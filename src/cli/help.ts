@@ -102,6 +102,7 @@ export function help(): void {
   isymcp canary schedule [--apply]   programacion diaria (systemd / Task Scheduler; sin --apply: solo muestra)
   isymcp canary unschedule [--apply]
   isymcp duet on [2h]        Claude Duet: permiso temporal abierto (máx 24h); levanta servidor+túnel si hace falta
+  isymcp duet reload         reinicia solo el servidor MCP de Duet sin cambiar la URL del túnel
   isymcp duet off|status|stop revoca el permiso | estado y URL del conector | para servidor y túnel
 
   isymcp allow [status]      permisos del operador para lo que ejecuta código (cerrados por defecto)

@@ -43,6 +43,7 @@ describe("isymcp duet", () => {
       const help = runCli(["duet"], env);
       expect(help.code).toBe(0);
       expect(help.out).toContain("isymcp duet on [2h]");
+      expect(help.out).toContain("isymcp duet reload");
     } finally {
       rmSync(state, { recursive: true, force: true });
     }

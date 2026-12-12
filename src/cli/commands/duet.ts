@@ -14,11 +14,12 @@ import { parseDuration } from "../../permissions";
 const MAX_HOURS = 24; // igual que GRANT_MAX_HOURS en server.py
 
 const USAGE = [
-  "uso: isymcp duet on [2h]     permiso temporal abierto para Duet (por defecto 2h, máx 24h);",
-  "                             levanta servidor y túnel si están caídos y muestra la URL del conector",
-  "     isymcp duet off         revoca el permiso (servidor y túnel siguen arriba, la URL no cambia)",
-  "     isymcp duet status      permiso, servidor y URL del túnel",
-  "     isymcp duet stop        revoca el permiso y para servidor y túnel (la próxima URL será otra)",
+  "uso: isymcp duet on [2h] [--uses N]  permiso temporal abierto para Duet (por defecto 2h, máx 24h, 1000 usos);",
+  "                                     levanta servidor y túnel si están caídos y muestra la URL del conector",
+  "     isymcp duet off                 revoca el permiso (servidor y túnel siguen arriba, la URL no cambia)",
+  "     isymcp duet reload              reinicia solo el servidor MCP para cargar cambios (la URL del túnel NO cambia)",
+  "     isymcp duet status              permiso, servidor y URL del túnel",
+  "     isymcp duet stop                revoca el permiso y para servidor y túnel (la próxima URL será otra)",
 ].join("\n");
 
 /** Horas del permiso a partir de `2h`, `90m`, `1.5` (horas) o `--for 2h`. null si no se entiende. */
@@ -126,13 +127,16 @@ export const duetModule: CliModule = {
     mkdirSync(p.state, { recursive: true });
 
     if (sub === "on") {
-      const raw = flag("--for", rest) ?? rest.find((a) => !a.startsWith("--"));
+      const uses = flag("--uses", rest);
+      const raw = flag("--for", rest) ?? rest.find((a, idx) => !a.startsWith("--") && rest[idx - 1] !== "--uses" && rest[idx - 1] !== "--for");
       const hours = parseDuetHours(raw);
       if (hours === null) throw new Error(`uso: duración no válida '${raw}' (usa 30m, 2h, 1.5)\n${USAGE}`);
       if (hours > MAX_HOURS) throw new Error(`uso: máximo ${MAX_HOURS}h\n${USAGE}`);
       await ensureServer(p);
       const t = await ensureTunnel(p);
-      const rc = approve(p, ["grant", String(Number(hours.toFixed(4))), "--open"]);
+      const grantArgs = ["grant", String(Number(hours.toFixed(4))), "--open"];
+      if (uses !== undefined) grantArgs.push("--uses", uses);
+      const rc = approve(p, grantArgs);
       if (rc !== 0) throw new Error(`approve.py grant falló (rc=${rc})`);
       console.log(`\n  URL del conector: ${t.url}/mcp`);
       if (t.fresh) console.log("  ⚠ el túnel es NUEVO: pega esta URL en el conector de claude.ai (··· → editar)");
@@ -141,6 +145,23 @@ export const duetModule: CliModule = {
     }
     if (sub === "off") {
       process.exitCode = approve(p, ["grant", "off"]);
+      return;
+    }
+    if (sub === "reload") {
+      stopPid(p.serverPid, "server.py", "servidor");
+      for (let i = 0; i < 20; i++) {
+        if (!(await serverUp(p))) break;
+        await Bun.sleep(150);
+      }
+      await ensureServer(p);
+      const tpid = pidAlive(p.tunnelPid, "cloudflared");
+      const url = tunnelUrl(p);
+      if (tpid && url) {
+        console.log(`  túnel intacto: ${url}/mcp (pid ${tpid})`);
+        console.log("  (si añadiste herramientas nuevas, refresca el conector en claude.ai para recargar tools/list)");
+      } else {
+        console.log("  túnel: caído (usa `isymcp duet on` para levantarlo)");
+      }
       return;
     }
     if (sub === "status") {

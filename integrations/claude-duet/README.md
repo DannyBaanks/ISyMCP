@@ -18,20 +18,36 @@ cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8733
 
 ## Herramientas
 
+### Agente de código local (directo sobre `repos.txt`)
+
+| Herramienta | Tipo | Qué hace |
+|---|---|---|
+| `list_repos` | lectura | lista los repositorios autorizados en `repos.txt` y el estado del permiso |
+| `read_file` | lectura | lee archivos de texto con números de línea y paginación (`start_line`/`end_line`) |
+| `list_files` | lectura | explora archivos y carpetas del repo (filtro `glob`, `max_depth`, omite `.git`/`node_modules`) |
+| `search_code` | lectura | busca código con `ziggrep` (respaldo `rg`/`grep`) |
+| `edit_file` | escritura (grant) | reemplazo exacto atómico (`old_string` → `new_string`) con diff unificado |
+| `write_file` | escritura (grant) | crea, sobrescribe (atómico) o añade a un archivo del repo |
+| `run_command` | ejecución (grant) | ejecuta bash directo en el repo (síncrono ≤90 s o `background=true` ≤1800 s) |
+| `command_status` | lectura | consulta estado, `exit_code` y log de un comando en segundo plano |
+| `command_stop` | ejecución (grant) | detiene el grupo de procesos de un comando en segundo plano |
+
+### Inventario y delegación
+
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
 | `isymcp_status` | lectura | `isymcp status` sin sesiones ni rutas de log |
 | `repo_sync` | lectura | cada repo frente a su rama predeterminada remota |
-| `exec_request` | cola | pide ejecutar `codex` o `agy` en un repo de la lista; queda pendiente |
+| `exec_request` | cola | pide ejecutar `codex` o `agy` en un repo de la lista; queda pendiente sin grant |
 | `exec_approve` | cola | aprueba con el código de 6 dígitos que ve el operador |
 | `exec_status`, `exec_models` | lectura | estado de una petición; modelos disponibles |
 | extra | lectura | las que declares en `read-tools.json` |
 
-Duet nunca ejecuta directamente: el operador aprueba en su terminal.
+Las herramientas de lectura funcionan con el token Bearer dentro de `repos.txt` (con validación realpath anti-traversal). Toda herramienta de escritura o ejecución (`edit_file`, `write_file`, `run_command`, `command_stop`) exige un permiso temporal activo (`isymcp duet on` o `approve.py grant`) y respeta el interruptor `EXEC_DISABLED`.
 
 ```bash
 integrations/claude-duet/approve.py list | show <id> | approve <id> | deny <id>
-integrations/claude-duet/approve.py grant 2 [--uses N] [--open]   # permiso temporal (máx. 24 h)
+integrations/claude-duet/approve.py grant 4 [--uses N] [--open]   # permiso temporal (máx. 24 h, defecto 1000 usos)
 integrations/claude-duet/approve.py grant off | status
 integrations/claude-duet/approve.py kill | unkill                 # interruptor
 ```
@@ -63,7 +79,8 @@ python3 -m unittest discover -s integrations/claude-duet -p 'test_*.py'
 ## Atajo desde la CLI
 
 ```
-isymcp duet on 2h    # permiso temporal abierto (máx 24h); levanta servidor y túnel si están caídos
+isymcp duet on [2h]  # permiso temporal abierto (máx 24h, 1000 usos); levanta servidor y túnel si están caídos
+isymcp duet reload   # reinicia solo el servidor MCP para cargar cambios sin cambiar la URL del túnel
 isymcp duet status   # permiso, servidor y URL del conector
 isymcp duet off      # revoca el permiso; servidor y túnel siguen (la URL no cambia)
 isymcp duet stop     # revoca y para todo (la próxima URL será otra)

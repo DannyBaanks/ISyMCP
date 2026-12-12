@@ -2,15 +2,17 @@
 """isymcp_duet — servidor MCP (HTTP, JSON-RPC) para Claude Duet.
 
 Capas:
-- Lectura (siempre): isymcp_status, repo_sync y las herramientas extra que el
-  operador declare en ~/.config/isymcp-duet/read-tools.json. Argv fijos.
-- Ejecución por cola (opcional): exec_request / exec_status. Duet NUNCA ejecuta
-  directamente: una petición queda `pending` hasta que el operador la aprueba
-  en su terminal con approve.py. Solo hay dos agentes
-  permitidos (codex, agy), con prompt como UN argumento (sin shell), en un repo
-  de repos.txt. Nunca se usan banderas que saltan permisos.
-- Interruptor: si existe ~/.local/state/isymcp-duet/EXEC_DISABLED, no se aceptan
-  peticiones nuevas.
+- Lectura (siempre, dentro de repos.txt): isymcp_status, repo_sync, list_repos,
+  read_file, list_files, search_code, command_status y las herramientas extra
+  que el operador declare en ~/.config/isymcp-duet/read-tools.json.
+- Agente local directo (requiere permiso temporal activo vía `isymcp duet on`
+  o `approve.py grant`): edit_file, write_file, run_command (síncrono <=90s o
+  background <=1800s) y command_stop. Todo confinado a los repos de repos.txt,
+  con entorno limpio y auditoría completa.
+- Delegación por cola (opcional): exec_request / exec_approve / exec_status /
+  exec_models para lanzar codex o agy.
+- Interruptor: si existe ~/.local/state/isymcp-duet/EXEC_DISABLED, se bloquean
+  todas las herramientas de escritura y ejecución.
 - Auditoría: cada evento en ~/.local/state/isymcp-duet/audit.jsonl. El IP que se
   registra es el que llega por Cloudflare (suele ser de la nube de Anthropic),
   no identifica a una persona.
@@ -36,8 +38,25 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import agent_tools  # noqa: E402
+
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "isymcp-duet", "version": "0.2.0"}
+SERVER_INFO = {"name": "isymcp-duet", "version": "0.3.0"}
+INSTRUCTIONS = (
+    "Tienes acceso directo como agente de código local sobre los repositorios autorizados del operador "
+    "(~/.config/isymcp-duet/repos.txt). Usa list_repos para descubrir repos y ver el estado del permiso. "
+    "Herramientas de lectura (siempre disponibles): list_repos, read_file, list_files, search_code, "
+    "command_status, repo_sync, isymcp_status. "
+    "Herramientas de edición y ejecución (requieren permiso temporal activo vía `isymcp duet on`): "
+    "edit_file, write_file, run_command, command_stop. "
+    "En run_command, los comandos síncronos tienen un tope de 90s (límite del túnel Cloudflare); para "
+    "builds, compilaciones o suites de tests largas usa background=true y consulta command_status. "
+    "Al hacer commits en repos compartidos usa siempre `git commit -- <rutas>` y nunca borres archivos "
+    "ni hagas push sin confirmación explícita del operador."
+)
 HOME = Path.home()
 TOKEN_PATH = Path(os.environ.get("ISYMCP_DUET_TOKEN_FILE", HOME / ".config/isymcp-duet/token"))
 REPOS_FILE = Path(os.environ.get("ISYMCP_DUET_REPOS", HOME / ".config/isymcp-duet/repos.txt"))
@@ -50,8 +69,10 @@ AUDIT = STATE / "audit.jsonl"
 KILL = STATE / "EXEC_DISABLED"
 GRANT_FILE = STATE / "grant.json"
 GRANT_MAX_HOURS = 24
-GRANT_MAX_USES = 50
+GRANT_DEFAULT_USES = 1000
+GRANT_MAX_USES = 10000
 MAX_OUTPUT = 64 * 1024
+MAX_HTTP_BODY = 2 * 1024 * 1024
 TIMEOUT_S = 20
 PROMPT_MAX = 2000
 
@@ -327,7 +348,7 @@ def exec_request(args: dict, ctx: dict) -> dict:
         return fail("ejecución desactivada (interruptor EXEC_DISABLED)")
     grant = args.get("grant")
     grant_ok = False
-    if grant or (GRANT_FILE.exists() and json.loads(GRANT_FILE.read_text()).get("open")):
+    if grant or (_read_grant() or {}).get("open"):
         ok, why = check_grant(str(grant or ""))
         if not ok:
             return fail(why)
@@ -416,30 +437,96 @@ def _save(path: Path, req: dict) -> None:
     path.write_text(json.dumps(req, ensure_ascii=False, indent=2))
 
 
+def _read_grant() -> dict | None:
+    if not GRANT_FILE.exists():
+        return None
+    try:
+        data = json.loads(GRANT_FILE.read_text())
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_grant_atomic(g: dict) -> None:
+    GRANT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = GRANT_FILE.with_suffix(".json.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(g, indent=2))
+    os.replace(tmp, GRANT_FILE)
+
+
+def grant_summary() -> str:
+    if KILL.exists():
+        return "BLOQUEADO (interruptor EXEC_DISABLED activo)"
+    g = _read_grant()
+    if not g:
+        return "inactivo (solo lectura; ejecuta 'isymcp duet on 4h' para habilitar edición y comandos)"
+    left = float(g.get("expires", 0)) - time.time()
+    uses = int(g.get("uses", 0))
+    max_uses = int(g.get("max_uses", 0))
+    if left <= 0:
+        return "vencido (solo lectura; ejecuta 'isymcp duet on 4h')"
+    if uses >= max_uses:
+        return f"agotado ({uses}/{max_uses} usos; ejecuta 'isymcp duet on 4h')"
+    mode = "abierto" if g.get("open") else "con token"
+    return f"ACTIVO ({mode}, quedan {left / 3600:.1f} h, usos {uses}/{max_uses})"
+
+
 def check_grant(token: str) -> tuple[bool, str]:
     """Valida el permiso temporal. Devuelve (ok, motivo). Consume un uso si ok (el llamador lo guarda)."""
-    if not GRANT_FILE.exists():
+    g = _read_grant()
+    if not g:
         return False, "no hay permiso temporal activo"
-    g = json.loads(GRANT_FILE.read_text())
-    if time.time() > g["expires"]:
+    if time.time() > float(g.get("expires", 0)):
         return False, "el permiso temporal caducó"
-    if g["uses"] >= g["max_uses"]:
+    if int(g.get("uses", 0)) >= int(g.get("max_uses", 0)):
         return False, "el permiso temporal agotó sus usos"
     if g.get("open"):
         # Permiso abierto: vive solo en el servidor; no se acepta ni se exige token en la petición.
         return True, ""
     if not token:
         return False, "este permiso requiere token"
-    if not hmac.compare_digest(g["hash"], _hash_code(token)):
+    if not hmac.compare_digest(str(g.get("hash") or ""), _hash_code(token)):
         return False, "permiso temporal incorrecto"
     return True, ""
 
 
 def consume_grant() -> None:
     with _lock:
-        g = json.loads(GRANT_FILE.read_text())
-        g["uses"] += 1
-        GRANT_FILE.write_text(json.dumps(g, indent=2))
+        g = _read_grant()
+        if not g:
+            return
+        g["uses"] = int(g.get("uses", 0)) + 1
+        _write_grant_atomic(g)
+
+
+def check_and_consume_grant(token: str) -> tuple[bool, str]:
+    """Valida y consume un uso de forma atómica bajo lock."""
+    with _lock:
+        ok, why = check_grant(token)
+        if not ok:
+            return False, why
+        g = _read_grant()
+        if not g:
+            return False, "no hay permiso temporal activo"
+        g["uses"] = int(g.get("uses", 0)) + 1
+        _write_grant_atomic(g)
+        return True, ""
+
+
+def authorize_local_write(args: dict, ctx: dict, tool_name: str) -> str | None:
+    """Puerta fail-closed para herramientas locales de escritura/ejecución. Devuelve error o None si OK."""
+    if KILL.exists():
+        msg = "ejecución desactivada (interruptor EXEC_DISABLED)"
+        audit("rejected", tool=tool_name, reason=msg, client=ctx.get("client"))
+        return f"rechazado: {msg}"
+    token = str(args.get("grant") or "")
+    ok, why = check_and_consume_grant(token)
+    if not ok:
+        audit("rejected", tool=tool_name, reason=why, client=ctx.get("client"))
+        return f"rechazado: {why} — ejecuta 'isymcp duet on 4h' en tu terminal para habilitar edición y ejecución local"
+    return None
 
 
 def execute(req_id: str, via: str) -> dict:
@@ -512,6 +599,101 @@ TOOLS["repo_sync"] = {
     "description": "Estado de los repos configurados frente a su rama predeterminada remota. sin_subir y sin_bajar comparan HEAD. otras_ramas cuenta commits locales pendientes fuera de ambos. archivados cuenta por separado los respaldados en refs de respaldo (refs/backup/*/ramas por defecto). ? indica datos sin verificar. Solo lectura.",
     "schema": _schema(), "readOnly": True,
 }
+TOOLS["list_repos"] = {
+    "description": "Lista los repositorios locales autorizados en repos.txt (nombre y ruta) y el estado actual del permiso temporal de escritura/ejecución. Rápido y solo lectura.",
+    "schema": _schema({
+        "filter": {"type": "string", "description": "Subcadena opcional para filtrar por nombre o ruta."},
+    }),
+    "readOnly": True,
+}
+TOOLS["read_file"] = {
+    "description": "Lee un archivo de texto dentro de un repositorio autorizado, con números de línea y paginación por rango (por defecto 400 líneas, máx 1000 por llamada). Solo lectura.",
+    "schema": _schema({
+        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "path": {"type": "string", "description": "Ruta relativa al repo (o absoluta dentro del mismo repo)."},
+        "start_line": {"type": "integer", "minimum": 1, "description": "Primera línea a leer (1-indexed, por defecto 1)."},
+        "end_line": {"type": "integer", "minimum": 1, "description": "Última línea a leer (inclusiva)."},
+    }, ["repo", "path"]),
+    "readOnly": True,
+}
+TOOLS["list_files"] = {
+    "description": "Lista archivos y directorios dentro de un repositorio autorizado (omite .git, node_modules, target, .zig-cache por defecto). Soporta filtro glob y profundidad máxima. Solo lectura.",
+    "schema": _schema({
+        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "path": {"type": "string", "description": "Subdirectorio relativo al repo (por defecto '.')."},
+        "glob": {"type": "string", "description": "Patrón glob opcional (p. ej. '*.py', 'src/**/*.ts')."},
+        "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Profundidad máxima (por defecto 3)."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Máximo de entradas a devolver (por defecto 200)."},
+        "include_hidden": {"type": "boolean", "description": "Incluir archivos/carpetas ocultos y de caché (por defecto false)."},
+    }, ["repo"]),
+    "readOnly": True,
+}
+TOOLS["search_code"] = {
+    "description": "Busca texto o expresiones regulares en un repositorio autorizado usando ziggrep (con respaldo rg/grep). Devuelve ruta, número de línea y coincidencia. Solo lectura.",
+    "schema": _schema({
+        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "pattern": {"type": "string", "description": "Expresión regular extendida (o texto literal con fixed_strings=true)."},
+        "path": {"type": "string", "description": "Subdirectorio o archivo dentro del repo (por defecto '.')."},
+        "glob": {"type": "string", "description": "Filtro glob de archivos (p. ej. '*.py', '*.{ts,tsx}')."},
+        "fixed_strings": {"type": "boolean", "description": "Tratar pattern como texto literal (-F)."},
+        "ignore_case": {"type": "boolean", "description": "Ignorar mayúsculas/minúsculas (-i)."},
+        "context": {"type": "integer", "minimum": 0, "maximum": 5, "description": "Líneas de contexto alrededor de cada coincidencia (-C)."},
+        "max_results": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Máximo de líneas de resultado (por defecto 100)."},
+    }, ["repo", "pattern"]),
+    "readOnly": True,
+}
+TOOLS["edit_file"] = {
+    "description": "Edita un archivo existente dentro de un repo autorizado reemplazando `old_string` por `new_string` de forma atómica y devuelve un diff unificado. Requiere permiso temporal activo (`isymcp duet on`).",
+    "schema": _schema({
+        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "path": {"type": "string", "description": "Ruta relativa al repo."},
+        "old_string": {"type": "string", "description": "Texto exacto a reemplazar (debe ser único salvo que replace_all=true)."},
+        "new_string": {"type": "string", "description": "Texto de reemplazo."},
+        "replace_all": {"type": "boolean", "description": "Reemplazar todas las apariciones (por defecto false)."},
+        "grant": {"type": "string", "description": "Token de permiso opcional (omitir si `isymcp duet on` está activo)."},
+    }, ["repo", "path", "old_string", "new_string"]),
+    "readOnly": False,
+}
+TOOLS["write_file"] = {
+    "description": "Crea, sobrescribe (atómico) o añade contenido a un archivo dentro de un repo autorizado. Crea carpetas padre si faltan. Requiere permiso temporal activo (`isymcp duet on`).",
+    "schema": _schema({
+        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "path": {"type": "string", "description": "Ruta relativa al repo."},
+        "content": {"type": "string", "description": "Contenido UTF-8 a escribir."},
+        "overwrite": {"type": "boolean", "description": "Permitir sobrescribir si ya existe (por defecto true)."},
+        "append": {"type": "boolean", "description": "Añadir al final en lugar de sobrescribir (por defecto false)."},
+        "grant": {"type": "string", "description": "Token de permiso opcional (omitir si `isymcp duet on` está activo)."},
+    }, ["repo", "path", "content"]),
+    "readOnly": False,
+}
+TOOLS["run_command"] = {
+    "description": "Ejecuta un comando bash directamente en el host dentro de un repositorio autorizado (python3, bun, zig, cargo, git, tests, scripts, isymem, etc.). Requiere permiso temporal activo (`isymcp duet on`). En modo síncrono el límite es 90s (límite de Cloudflare); para tareas largas usa background=true y consulta command_status.",
+    "schema": _schema({
+        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "command": {"type": "string", "description": "Comando bash a ejecutar."},
+        "cwd": {"type": "string", "description": "Subdirectorio opcional relativo al repo (por defecto raíz del repo)."},
+        "timeout": {"type": "integer", "minimum": 1, "maximum": 1800, "description": "Timeout en segundos (por defecto 45s en síncrono, máx 90s; en background por defecto 600s, máx 1800s)."},
+        "background": {"type": "boolean", "description": "Ejecutar en segundo plano y devolver job_id inmediatamente (por defecto false)."},
+        "grant": {"type": "string", "description": "Token de permiso opcional (omitir si `isymcp duet on` está activo)."},
+    }, ["repo", "command"]),
+    "readOnly": False,
+}
+TOOLS["command_status"] = {
+    "description": "Consulta el estado, código de salida y últimas líneas de salida de un comando lanzado con run_command(background=true). Solo lectura.",
+    "schema": _schema({
+        "job_id": {"type": "string", "pattern": "^[0-9a-f]{12}$", "description": "Identificador devuelto por run_command(background=true)."},
+        "tail_lines": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Últimas líneas de log a devolver (por defecto 120)."},
+    }, ["job_id"]),
+    "readOnly": True,
+}
+TOOLS["command_stop"] = {
+    "description": "Detiene un comando en segundo plano (envía SIGTERM/SIGKILL a su grupo de procesos). Requiere permiso temporal activo (`isymcp duet on`).",
+    "schema": _schema({
+        "job_id": {"type": "string", "pattern": "^[0-9a-f]{12}$", "description": "Identificador del job a detener."},
+        "grant": {"type": "string", "description": "Token de permiso opcional (omitir si `isymcp duet on` está activo)."},
+    }, ["job_id"]),
+    "readOnly": False,
+}
 TOOLS["exec_request"] = {
     "description": ("Pide ejecutar un agente (codex o agy) sobre un repo de la lista, con un prompt y, opcionalmente, un modelo. "
                     "NO se ejecuta de inmediato: queda pendiente hasta que el operador la apruebe en su terminal. "
@@ -555,6 +737,24 @@ def call_tool(name: str, args: dict, ctx: dict) -> dict:
         return run_read_tool(name)
     if name == "repo_sync":
         return repo_sync()
+    if name == "list_repos":
+        return agent_tools.tool_list_repos(args, read_repos(), grant_summary)
+    if name == "read_file":
+        return agent_tools.tool_read_file(args, read_repos(), audit, ctx)
+    if name == "list_files":
+        return agent_tools.tool_list_files(args, read_repos())
+    if name == "search_code":
+        return agent_tools.tool_search_code(args, read_repos(), audit, ctx)
+    if name == "edit_file":
+        return agent_tools.tool_edit_file(args, read_repos(), authorize_local_write, audit, ctx)
+    if name == "write_file":
+        return agent_tools.tool_write_file(args, read_repos(), authorize_local_write, audit, ctx)
+    if name == "run_command":
+        return agent_tools.tool_run_command(args, read_repos(), STATE, authorize_local_write, audit, ctx)
+    if name == "command_status":
+        return agent_tools.tool_command_status(args, STATE)
+    if name == "command_stop":
+        return agent_tools.tool_command_stop(args, STATE, authorize_local_write, audit, ctx)
     if name == "exec_request":
         return exec_request(args, ctx)
     if name == "exec_status":
@@ -579,7 +779,7 @@ def handle_rpc(msg: dict, ctx: dict) -> dict | None:
         return None
     if method == "initialize":
         result = {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {"listChanged": False}},
-                  "serverInfo": SERVER_INFO}
+                  "serverInfo": SERVER_INFO, "instructions": INSTRUCTIONS}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -628,7 +828,7 @@ def make_handler(token: str):
                 audit("unauthorized", client=self._ctx()["client"])
                 return self._send(401, b'{"error":"unauthorized"}')
             length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > 256 * 1024:
+            if length <= 0 or length > MAX_HTTP_BODY:
                 return self._send(413, b'{"error":"payload size"}')
             try:
                 payload = json.loads(self.rfile.read(length))
