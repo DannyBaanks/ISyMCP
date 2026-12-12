@@ -30,16 +30,7 @@ test("stdio discovery, schema, trace and fail-closed protocol", async () => {
     expect(tools.map(t => t.name).sort()).toEqual(["claude_design", "cloudex_design"]);
     const uris = (await client.listResources()).resources.map(r => r.uri);
     expect(uris.sort()).toEqual(["cloudex://contracts/request-v1", "cloudex://contracts/response-v1"]);
-    // TEMP diagnostics (#127): short timeouts so later steps still run and show in the log.
-    const probe = async (label: string, uri: string) => {
-      const started = Date.now();
-      try { await client.readResource({ uri }, { timeout: 4000 }); console.error(`[probe] ${label} resolved ${Date.now() - started}ms`); }
-      catch (e) { console.error(`[probe] ${label} rejected ${Date.now() - started}ms ${(e as Error).message.slice(0, 160)}`); }
-    };
-    await probe("unknown uri", "cloudex://contracts/nope-v1");
-    await probe("missing contract", uris[0]!);
-    const pinged = Date.now();
-    await client.ping({ timeout: 4000 }).then(() => console.error(`[probe] ping ok ${Date.now() - pinged}ms`), e => console.error(`[probe] ping failed ${(e as Error).message}`));
+    await expect(client.readResource({ uri: uris[0]! })).rejects.toThrow();
     const tool = tools.find(t => t.name === "cloudex_design")!;
     expect(tool.annotations).toBeUndefined();
     expect(tool.inputSchema.additionalProperties).toBe(false);
@@ -76,7 +67,7 @@ print(json.dumps(dict(schema_version="cloudex-design/1", action=q["action"], aut
     expect(log).toContain('"ok":false');
     expect(log).toContain('"ok":true');
   });
-}, 90_000);
+});
 
 test.skipIf(!existsSync(join(root, entry)))("nine real design actions over stdio and a legacy checklist", async () => {
   await withServer(root, async client => {
