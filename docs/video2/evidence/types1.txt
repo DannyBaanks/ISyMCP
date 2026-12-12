@@ -1,0 +1,4 @@
+$ tsc --noEmit
+src/media/service.ts(155,7): error TS2367: This comparison appears to be unintentional because the types 'void' and 'string' have no overlap.
+src/media/service.ts(155,32): error TS2367: This comparison appears to be unintentional because the types 'void' and 'string' have no overlap.
+error: script "typecheck" exited with code 1

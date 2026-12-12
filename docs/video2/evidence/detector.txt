@@ -1,0 +1,13 @@
+bun test v1.4.2 (744846f84)
+
+tests/media-evidence.test.ts:
+(pass) real stdio MCP aligns B-frames, short excursions and audio and returns the exact JPEG [669.80ms]
+(pass) VFR text flash is untrusted pixels, offsets and stereo channel changes remain independent [275.37ms]
+(pass) silent track absence, steady image control, no path disclosure and cache invalidation [201.58ms]
+(pass) MP4 and distinct flashes at 24 fps [169.34ms]
+(pass) MP4 and distinct flashes at 60 fps [177.47ms]
+
+ 5 pass
+ 0 fail
+ 40 expect() calls
+Ran 5 tests across 1 file. [1.55s]

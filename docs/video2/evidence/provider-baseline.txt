@@ -1,0 +1,17 @@
+bun test v1.4.2 (744846f84)
+
+tests/media-video.test.ts:
+11 |  await run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc=size=128x128:rate=2:duration=2','-c:v','mpeg4',file]);
+12 |  const c=new MediaCatalog(join(root,'state'));const a=await c.add(file);const service=new MediaService(c);
+13 |  const result=await service.call('video_frame',{asset_id:a.id,timestamp_seconds:0.5});
+14 |  // src/media/service.ts convierte el error del proveedor en texto de contenido: sin
+15 |  // sacar ese texto a la luz, un proveedor mal instalado o roto falla sin decir nada.
+16 |  if(result.isError) throw new Error(`video_frame: ${result.content[0]?.text??'(sin texto)'}`);
+                                   ^
+error: video_frame: {"error_code":"media_download_unknown","message":"MCP error -32000: Connection closed","detail_sanitized":"MCP error -32000: Connection closed"}
+      at <anonymous> ([home]/Development/ISyCo Git/ISyMCP/tests/media-video.test.ts:16:31)
+(fail) installed Video Vision returns a real local frame [120.00ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [179.00ms]
