@@ -53,7 +53,8 @@ export async function renderBaobabChart(
     now_ts: Math.floor(Date.now() / 1000),
   });
 
-  const proc = Bun.spawn(["python3", RENDER_SCRIPT], {
+  const pyBin = process.platform === "win32" ? "python" : "python3";
+  const proc = Bun.spawn([pyBin, RENDER_SCRIPT], {
     stdin: new Response(payload),
     stdout: "pipe",
     stderr: "pipe",

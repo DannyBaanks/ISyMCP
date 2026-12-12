@@ -258,7 +258,30 @@ describe("scan", () => {
     expect(res.tree.children[0]!.name).toBe("one");
   }, 60_000);
 
-  test("runDiskView renders valid Baobab ring and treemap PNGs with _mcp_image", async () => {
+  test("runDiskView returns structured tree and ascii_tree in chart=none mode on all platforms", async () => {
+    fixture("view_none/heavy/cache", 256 * 1024);
+    fixture("view_none/medium", 64 * 1024);
+    const res = (await runDiskView({
+      path: join(base, "view_none"),
+      depth: 3,
+      chart: "none",
+      top_files: 5,
+      min_file_size_mb: 0,
+    })) as Record<string, any>;
+    expect(res.ok).toBe(true);
+    expect(res.chart).toBe("none");
+    expect(res.ascii_tree).toContain("heavy/");
+    expect(res.tree.children[0].name).toBe("heavy");
+    expect(res._mcp_image).toBeUndefined();
+  }, 120_000);
+
+  const hasPycairo = (() => {
+    const py = process.platform === "win32" ? "python" : "python3";
+    const probe = Bun.spawnSync([py, "-c", "import cairo"], { stdout: "pipe", stderr: "pipe" });
+    return probe.exitCode === 0;
+  })();
+
+  test.skipIf(!hasPycairo)("runDiskView renders valid Baobab ring and treemap PNGs with _mcp_image", async () => {
     fixture("view/heavy/cache", 256 * 1024);
     fixture("view/medium", 64 * 1024);
     const ringOut = join(base, "ring.png");

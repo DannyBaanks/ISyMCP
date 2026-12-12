@@ -184,9 +184,9 @@ function runJsDuplicatesFallback(target: string, minBytes: number, maxGroups: nu
   const bySize = new Map<number, RawDupFile[]>();
   let readErrors = 0;
 
-  let rootDev: number | bigint | undefined;
+  let rootDev: bigint | undefined;
   try {
-    rootDev = lstatSync(target).dev;
+    rootDev = lstatSync(target, { bigint: true }).dev;
   } catch {
     rootDev = undefined;
   }
@@ -207,21 +207,24 @@ function runJsDuplicatesFallback(target: string, minBytes: number, maxGroups: nu
       const full = join(dir, ent.name);
       let st;
       try {
-        st = lstatSync(full);
+        st = lstatSync(full, { bigint: true });
       } catch {
         readErrors += 1;
         continue;
       }
       if (rootDev !== undefined && st.dev !== rootDev) continue;
+      const size = Number(st.size);
       if (st.isDirectory()) {
         stack.push(full);
-      } else if (st.isFile() && st.size >= minBytes) {
-        const key = `${st.dev}:${st.ino}`;
-        if (seenIno.has(key)) continue; // ignora hardlinks
-        seenIno.add(key);
-        const list = bySize.get(st.size) ?? [];
-        list.push({ path: full, name: ent.name, mtime: Math.floor(st.mtimeMs / 1000) });
-        bySize.set(st.size, list);
+      } else if (st.isFile() && size >= minBytes) {
+        if (st.ino !== 0n) {
+          const key = `${st.dev}:${st.ino}`;
+          if (seenIno.has(key)) continue; // ignora hardlinks
+          seenIno.add(key);
+        }
+        const list = bySize.get(size) ?? [];
+        list.push({ path: full, name: ent.name, mtime: Math.floor(Number(st.mtimeMs) / 1000) });
+        bySize.set(size, list);
       }
     }
   }
