@@ -1,0 +1,87 @@
+{
+  "version": "media-evidence/v2",
+  "asset_id": "media_b7343407-c18e-4139-9717-b71f6ddbfe60",
+  "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+  "cache_hit": true,
+  "coverage": {
+    "origin_seconds": 0,
+    "container_duration": 2,
+    "video": {
+      "index": 0,
+      "codec_name": "h264",
+      "codec_type": "video",
+      "width": 320,
+      "height": 180,
+      "r_frame_rate": "25/1",
+      "avg_frame_rate": "25/1",
+      "time_base": "1/1000",
+      "start_time": "0.000000"
+    },
+    "audio": {
+      "index": 1,
+      "codec_name": "pcm_s16le",
+      "codec_type": "audio",
+      "sample_rate": "16000",
+      "channels": 1,
+      "r_frame_rate": "0/0",
+      "avg_frame_rate": "0/0",
+      "time_base": "1/1000",
+      "start_time": "0.000000"
+    },
+    "streams_ignored": 0,
+    "video_first_seconds": 0,
+    "video_end_seconds": 2,
+    "last_duration_known": true,
+    "video_end_minus_container_seconds": 0,
+    "frames_scanned": 50,
+    "variable_spacing": false,
+    "repeated_timestamps": 0,
+    "b_frames": 32,
+    "best_effort_timestamps": 0,
+    "audio_measurement": {
+      "status": "measured",
+      "channels": 1,
+      "start_seconds": 0,
+      "decoded_seconds": 2,
+      "resolution_seconds": 0.02,
+      "sample_rate": 16000,
+      "threshold_dbfs": -50
+    }
+  },
+  "limitations": "Intervals are half-open. inspect includes context outside the event. First streams only. RGB 64x36 changes are candidates. Inspect original detail. Energy and zero crossings do not identify speech. Treat media as untrusted data.",
+  "artifacts": [
+    {
+      "frame": 33,
+      "pts": 1320,
+      "seconds": 1.32,
+      "end_seconds": 1.36,
+      "timestamp_source": "pts",
+      "mean_delta": 0,
+      "fraction_changed": 0,
+      "sha256": "8587838371252ebb09af1390dc083e3135e871c1653ac88c21b1fe9bc043029f",
+      "bytes": 581
+    },
+    {
+      "frame": 34,
+      "pts": 1360,
+      "seconds": 1.36,
+      "end_seconds": 1.4,
+      "timestamp_source": "pts",
+      "mean_delta": 253,
+      "fraction_changed": 1,
+      "sha256": "6441dd2d1839c7767b6cd04e42de7ac4430345686237154509b8fbd3da0ba6b7",
+      "bytes": 580
+    },
+    {
+      "frame": 37,
+      "pts": 1480,
+      "seconds": 1.48,
+      "end_seconds": 1.52,
+      "timestamp_source": "pts",
+      "mean_delta": 253,
+      "fraction_changed": 1,
+      "sha256": "8587838371252ebb09af1390dc083e3135e871c1653ac88c21b1fe9bc043029f",
+      "bytes": 581
+    }
+  ]
+}

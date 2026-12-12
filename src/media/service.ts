@@ -1,3 +1,4 @@
+import {VideoEvidence} from './evidence';
 import { contactSheet } from './contact-sheet';
 import { markTainted } from '../taint';
 import { MediaImporter } from './importer';
@@ -21,6 +22,7 @@ function mediaFailure(code: MediaErrorCode, message?: string, detail?: string) {
 }
 export class MediaService {
  private busy=false;
+ private evidence=new VideoEvidence();
  private importer:MediaImporter;
  constructor(public catalog=new MediaCatalog()){this.importer=new MediaImporter(catalog);}
  /**
@@ -58,9 +60,11 @@ export class MediaService {
    if(this.busy||this.importer.active) return mediaFailure('media_busy');
    this.busy=true;
    try {
-    if(!['media_info','audio_analyze','audio_segments','audio_scan','video_frame','video_contact_sheet','media_transcribe','media_timeline_search','video_vmm'].includes(name)) {this.busy=false;
+    if(!['video_evidence','video_inspect','media_info','audio_analyze','audio_segments','audio_scan','video_frame','video_contact_sheet',
+      'media_transcribe','media_timeline_search','video_vmm'].includes(name)) {this.busy=false;
       throw Error('Unknown media tool');}
    return await withinDeadline(()=>this.catalog.snapshot(args.asset_id,async(asset,path)=>{
+    if(name==='video_evidence'||name==='video_inspect')return this.evidence.query(name,args,path,asset.sha256);
     let result:any,images:any[]=[],window:any;
     window=['audio_analyze','audio_segments','video_contact_sheet'].includes(name)?{start_seconds:args.start_seconds,end_seconds:args.
       end_seconds}:name==='video_frame'?{timestamp_seconds:args.timestamp_seconds}:undefined;
@@ -104,6 +108,10 @@ export class MediaService {
       'Waveform and spectrum are acoustic measurements, not native listening or sound identification.':undefined})},...images]};
    }),name==='audio_scan'?300000:60000,()=>{this.busy=false;});
   } catch(error) {
+   if(name==='video_evidence'||name==='video_inspect') {
+    if(/timed out/.test(String(error)))return mediaFailure('media_timeout','Evidence query timed out');
+    return mediaFailure('media_asset_changed','Asset missing, invalid, changed or revoked');
+   }
    const raw=String(error instanceof Error?error.message:error).replaceAll(this.catalog.home,'[media-state]');
    const classified=classifyMediaError(error);
    return mediaFailure(classified.code, raw, classified.detail_sanitized);

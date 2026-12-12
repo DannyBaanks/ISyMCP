@@ -1,0 +1,9 @@
+bun test v1.4.2 (744846f84)
+
+tests/media-pilot.test.ts:
+(pass) follow-up pilot serializes simultaneous calls in a synthetic-only MCP [505.93ms]
+
+ 1 pass
+ 0 fail
+ 11 expect() calls
+Ran 1 test across 1 file. [556.00ms]

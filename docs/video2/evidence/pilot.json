@@ -1,0 +1,792 @@
+{
+  "truth": {
+    "visual": [
+      [
+        0.2,
+        0.24
+      ],
+      [
+        0.68,
+        0.76
+      ],
+      [
+        1.36,
+        1.48
+      ]
+    ],
+    "audio": [
+      [
+        0.4,
+        0.8
+      ],
+      [
+        1.2,
+        1.6
+      ]
+    ]
+  },
+  "planned": [
+    "C",
+    "B",
+    "B",
+    "C",
+    "B",
+    "C"
+  ],
+  "attempts": [
+    {
+      "arm": "C",
+      "exit": 0,
+      "wall_seconds": 22.831,
+      "raw": "{\"resumen\":\"Observación: el video muestra una imagen negra casi todo el clip, con un rectángulo blanco en una muestra. Incertidumbre: la imagen es demasiado oscura para identificar un fondo o cambios con confianza. Hipótesis: ninguna.\",\"visual\":[],\"audio\":{\"observación\":\"Se detecta actividad acústica en dos intervalos; el análisis no identifica su contenido.\",\"hipótesis\":\"Ninguna.\",\"incertidumbre\":\"No permite determinar si son voz, música o efectos.\"},\"eventos_visuales\":[],\"eventos_audio\":[[0.4,0.8],[1.2,1.6]]}",
+      "valid": false,
+      "fields": {
+        "visual": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        }
+      },
+      "post_hoc": {
+        "visual": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "calls": [
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 1113,
+          "images": [],
+          "ms": 80,
+          "ok": true
+        },
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 42897,
+          "images": [
+            30800
+          ],
+          "ms": 1318,
+          "ok": true
+        },
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 42897,
+          "images": [
+            30800
+          ],
+          "ms": 1363,
+          "ok": true
+        }
+      ],
+      "attempted_calls": 4,
+      "failures": [
+        "visual"
+      ],
+      "usage": {
+        "input_tokens": 116015,
+        "cached_input_tokens": 81920,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 484,
+        "reasoning_output_tokens": 127
+      },
+      "processing_ms": 2761,
+      "reply_bytes": 87062,
+      "image_bytes": 61600
+    },
+    {
+      "arm": "B",
+      "exit": 0,
+      "wall_seconds": 22.44,
+      "raw": "{\"resumen\":\"Observación: fondo negro con destellos blancos; se repite actividad acústica en dos intervalos. Hipótesis: parecen destellos intermitentes. Incertidumbre: el clip no permite determinar su origen ni identificar sonidos.\",\"visual\":[[0.2,0.28],[0.68,0.8],[1.36,1.52]],\"audio\":[[0.4,0.8],[1.2,1.6]]}",
+      "valid": true,
+      "fields": {
+        "visual": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 20.0
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "post_hoc": {
+        "visual": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 20.0
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "calls": [
+        {
+          "tool": "video_evidence",
+          "params": {},
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 1113,
+          "images": [],
+          "ms": 83,
+          "ok": true
+        },
+        {
+          "tool": "video_evidence",
+          "params": {},
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 2823,
+          "images": [],
+          "ms": 210,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              4,
+              5,
+              6
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 4526,
+          "images": [
+            581,
+            580,
+            581
+          ],
+          "ms": 126,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              16,
+              17,
+              19
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 4530,
+          "images": [
+            581,
+            580,
+            581
+          ],
+          "ms": 134,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              33,
+              34,
+              37
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 4533,
+          "images": [
+            581,
+            580,
+            581
+          ],
+          "ms": 131,
+          "ok": true
+        }
+      ],
+      "attempted_calls": 6,
+      "failures": [
+        "visual"
+      ],
+      "usage": {
+        "input_tokens": 98392,
+        "cached_input_tokens": 84352,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 610,
+        "reasoning_output_tokens": 155
+      },
+      "processing_ms": 684,
+      "reply_bytes": 17680,
+      "image_bytes": 5226
+    },
+    {
+      "arm": "B",
+      "exit": 0,
+      "wall_seconds": 22.033,
+      "raw": "{\"resumen\":\"Observación: el fondo parece uniforme y oscuro, con destellos breves que alternan la imagen. Hipótesis: podrían ser cambios de luminosidad. Incertidumbre: las imágenes no permiten determinar más detalles; el audio no identifica su fuente.\",\"visual\":[[0.2,0.24],[0.68,0.76],[1.36,1.48]],\"audio\":[[0.4,0.8],[1.2,1.6]]}",
+      "valid": true,
+      "fields": {
+        "visual": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "post_hoc": {
+        "visual": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "calls": [
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "video_evidence",
+          "params": {},
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 2823,
+          "images": [],
+          "ms": 210,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              4,
+              5,
+              6
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 4526,
+          "images": [
+            581,
+            580,
+            581
+          ],
+          "ms": 130,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              16,
+              17,
+              19
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 1113,
+          "images": [],
+          "ms": 90,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              16,
+              17,
+              19
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 4530,
+          "images": [
+            581,
+            580,
+            581
+          ],
+          "ms": 133,
+          "ok": true
+        }
+      ],
+      "attempted_calls": 6,
+      "failures": [
+        "audio",
+        "inspect"
+      ],
+      "usage": {
+        "input_tokens": 84528,
+        "cached_input_tokens": 73088,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 704,
+        "reasoning_output_tokens": 327
+      },
+      "processing_ms": 563,
+      "reply_bytes": 13302,
+      "image_bytes": 3484
+    },
+    {
+      "arm": "C",
+      "exit": 0,
+      "wall_seconds": 23.196,
+      "raw": "{\"resumen\":\"Observación: fondo negro; aparece un rectángulo blanco en una muestra. Se detecta actividad acústica en dos intervalos. Hipótesis: ninguna. Incertidumbre: las muestras no permiten determinar cuánto dura el cambio visual; la detección acústica no identifica su fuente.\",\"visual\":[{\"intervalo\":[0.8575,0.8575],\"observacion\":\"En una muestra aparece un rectángulo blanco sobre fondo negro.\"}],\"audio\":[{\"intervalo\":[0.4,0.8],\"observacion\":\"Actividad acústica detectada; contenido no identificado.\"},{\"intervalo\":[1.2,1.6],\"observacion\":\"Actividad acústica detectada; contenido no identificado.\"}]}",
+      "valid": false,
+      "fields": {},
+      "post_hoc": {
+        "visual": {
+          "tp": 0,
+          "fp": 1,
+          "fn": 3,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "calls": [
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 1113,
+          "images": [],
+          "ms": 81,
+          "ok": true
+        },
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 42897,
+          "images": [
+            30800
+          ],
+          "ms": 1368,
+          "ok": true
+        },
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 42897,
+          "images": [
+            30800
+          ],
+          "ms": 1342,
+          "ok": true
+        }
+      ],
+      "attempted_calls": 4,
+      "failures": [
+        "visual"
+      ],
+      "usage": {
+        "input_tokens": 102386,
+        "cached_input_tokens": 74880,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 725,
+        "reasoning_output_tokens": 379
+      },
+      "processing_ms": 2791,
+      "reply_bytes": 87062,
+      "image_bytes": 61600
+    },
+    {
+      "arm": "B",
+      "exit": 0,
+      "wall_seconds": 24.675,
+      "raw": "{\"resumen\":\"Observación: fondo uniforme que alterna entre negro y blanco; hay dos intervalos de actividad acústica. Hipótesis: ninguna. Incertidumbre: el análisis acústico no identifica sonidos ni habla.\",\"visual\":{\"observación\":\"Campo uniforme alternando negro y blanco.\",\"hipótesis\":\"Ninguna.\",\"incertidumbre\":\"Cambios visuales muestreados; los tiempos pueden ser aproximados.\",\"eventos\":[[0.2,0.24],[0.68,0.76],[1.36,1.48]]},\"audio\":{\"observación\":\"Actividad acústica en dos intervalos, con silencio detectado entre ellos y fuera de ellos.\",\"hipótesis\":\"Ninguna.\",\"incertidumbre\":\"La medición no permite identificar la fuente ni determinar si es habla.\",\"eventos\":[[0.4,0.8],[1.2,1.6]]}}",
+      "valid": false,
+      "fields": {},
+      "post_hoc": {
+        "visual": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "calls": [
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "video_evidence",
+          "params": {},
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 2823,
+          "images": [],
+          "ms": 560,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              16,
+              17,
+              19
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              33,
+              34,
+              37
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              4,
+              5,
+              6
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 4526,
+          "images": [
+            581,
+            580,
+            581
+          ],
+          "ms": 246,
+          "ok": true
+        },
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 1113,
+          "images": [],
+          "ms": 199,
+          "ok": true
+        },
+        {
+          "tool": "video_inspect",
+          "params": {
+            "frames": [
+              16,
+              17,
+              19
+            ]
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 4530,
+          "images": [
+            581,
+            580,
+            581
+          ],
+          "ms": 387,
+          "ok": true
+        }
+      ],
+      "attempted_calls": 7,
+      "failures": [
+        "audio",
+        "inspect",
+        "inspect"
+      ],
+      "usage": {
+        "input_tokens": 84466,
+        "cached_input_tokens": 76416,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 856,
+        "reasoning_output_tokens": 341
+      },
+      "processing_ms": 1392,
+      "reply_bytes": 13457,
+      "image_bytes": 3484
+    },
+    {
+      "arm": "C",
+      "exit": 0,
+      "wall_seconds": 25.984,
+      "raw": "{\"resumen\":\"Observación: el clip dura 2 s; el muestreo muestra una imagen negra y un cuadro blanco cerca de 0,86 s. Hipótesis: ninguna. Incertidumbre: el muestreo no permite determinar otros cambios visuales.\",\"visual\":[{\"observación\":\"Fondo negro en los cuadros muestreados; aparece un cuadro blanco hacia 0,86 s.\",\"hipótesis\":\"Ninguna.\",\"incertidumbre\":\"Muestreo aproximado; cambios entre cuadros no determinados.\",\"intervalos\":[[0.8575,0.8575]]}],\"audio\":[{\"observación\":\"Actividad acústica detectada en dos tramos.\",\"hipótesis\":\"Ninguna.\",\"incertidumbre\":\"El análisis detecta actividad, no identifica su fuente ni contenido.\",\"intervalos\":[[0.4,0.8],[1.2,1.6]]}]}",
+      "valid": false,
+      "fields": {},
+      "post_hoc": {
+        "visual": {
+          "tp": 0,
+          "fp": 1,
+          "fn": 3,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        },
+        "audio": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "mae_ms": 0.0
+        }
+      },
+      "calls": [
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 155,
+          "images": [],
+          "ms": 0,
+          "ok": false
+        },
+        {
+          "tool": "audio_segments",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 1113,
+          "images": [],
+          "ms": 85,
+          "ok": true
+        },
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 42897,
+          "images": [
+            30800
+          ],
+          "ms": 1336,
+          "ok": true
+        },
+        {
+          "tool": "video_contact_sheet",
+          "params": {
+            "start_seconds": 0,
+            "end_seconds": 2,
+            "columns": 4
+          },
+          "sha256": "139f16a13e1f4b29dfe82fefc829cdb489d35570afe3d3346e3ef576713e4635",
+          "size": 42897,
+          "images": [
+            30800
+          ],
+          "ms": 1346,
+          "ok": true
+        }
+      ],
+      "attempted_calls": 4,
+      "failures": [
+        "visual"
+      ],
+      "usage": {
+        "input_tokens": 116209,
+        "cached_input_tokens": 82304,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 562,
+        "reasoning_output_tokens": 133
+      },
+      "processing_ms": 2767,
+      "reply_bytes": 87062,
+      "image_bytes": 61600
+    }
+  ]
+}

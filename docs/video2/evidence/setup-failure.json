@@ -1,0 +1,101 @@
+{
+  "truth": {
+    "visual": [
+      [
+        0.2,
+        0.24
+      ],
+      [
+        0.68,
+        0.76
+      ],
+      [
+        1.36,
+        1.48
+      ]
+    ],
+    "audio": [
+      [
+        0.4,
+        0.8
+      ],
+      [
+        1.2,
+        1.6
+      ]
+    ]
+  },
+  "planned": [
+    "B",
+    "C",
+    "B",
+    "C",
+    "B",
+    "C"
+  ],
+  "attempts": [
+    {
+      "arm": "B",
+      "exit": 0,
+      "wall_seconds": 12.606,
+      "raw": "{\"resumen\":\"No se pudo obtener evidencia del clip: las herramientas visual y audio fueron canceladas porque la aprobación interactiva no está disponible.\",\"visual\":[],\"audio\":[]}",
+      "valid": false,
+      "fields": {
+        "visual": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        },
+        "audio": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        }
+      },
+      "post_hoc": {
+        "visual": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        },
+        "audio": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "mae_ms": null
+        }
+      },
+      "calls": [],
+      "attempted_calls": 2,
+      "failures": [
+        "audio",
+        "visual"
+      ],
+      "usage": {
+        "input_tokens": 44364,
+        "cached_input_tokens": 35968,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 359,
+        "reasoning_output_tokens": 227
+      },
+      "processing_ms": 0,
+      "reply_bytes": 0,
+      "image_bytes": 0
+    }
+  ]
+}

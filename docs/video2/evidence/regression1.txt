@@ -1,0 +1,209 @@
+bun test v1.4.2 (744846f84)
+
+tests/media-contact-sheet.test.ts:
+(pass) sheet sampling is chronological, bounded and excludes interval endpoint [0.17ms]
+(pass) real sheet has 1920x1080 pixels and 16 ordered red/blue cells [1170.34ms]
+
+tests/media-catalog.test.ts:
+(pass) catalog exposes only a media filename on Windows, not its local path [2.06ms]
+(pass) media registration rejects changed, revoked and redirected assets [3.57ms]
+(pass) catalog accepts a TikTok receipt only when the final TikTok video identity is verified [1.20ms]
+
+tests/media-preview.test.ts:
+(pass) metadata preflight maps real fields and does not download or read yt-dlp config [0.55ms]
+(pass) metadata preflight preserves unknown fields and rejects an ID different from the URL [0.15ms]
+(pass) metadata preflight strips terminal controls from untrusted metadata [0.09ms]
+(pass) metadata preflight hides downloader stderr that may contain signed URLs or local paths [0.10ms]
+(pass) Linux directory picker passes literal arguments and returns zenity selection [0.49ms]
+(pass) Linux directory picker supports kdialog and treats user cancellation as null [0.32ms]
+(pass) Linux directory picker fails clearly when no supported dialog exists or it errors [0.28ms]
+
+tests/media-mcp.test.ts:
+(pass) provider rejects semantic errors, oversize and fake images [0.82ms]
+(pass) snapshot enforces revocation during work; service rejects overlap [47.10ms]
+(pass) media lookup distinguishes not-found/unprepared/ready and returns at most the selected verified sheet [1402.85ms]
+(pass) media lookup rejects invalid URLs, revoked assets and changed source bytes [3.36ms]
+(pass) real MCP stdio returns info and two inline audio images [957.12ms]
+[codex-web-http MCP] contract=native broker=/tmp/isymcp-main-icon-gb8ncO/broker.sock sandbox=bwrap-read-only
+(pass) main Codex ISyMCP server advertises the same icon during MCP initialize [115.07ms]
+(pass) one deadline cancels a subprocess after earlier stages spent time [90.84ms]
+(pass) provider buffer refuses oversized bytes before JSON parsing [0.11ms]
+(pass) video provider must be explicitly configured [0.30ms]
+
+tests/media-unified.test.ts:
+(pass) media guidance checks prepared local results before starting an import [0.06ms]
+(pass) Codex ISyMCP combines original tools with token-free registered media [421.55ms]
+
+tests/media-error-surface.test.ts:
+(pass) M2: superficie MCP > media_import_status devuelve error_code cuando el job falla [30.95ms]
+(pass) M2: superficie MCP > media_lookup invalida devuelve error_code media_invalid_url [0.29ms]
+(pass) M2: superficie MCP > media_lookup de una URL valida no registrada no es error [0.65ms]
+(pass) M2: superficie MCP > media_busy lleva error_code [39.00ms]
+import: downloading
+(pass) M2: superficie CLI > un import con bot-wall lanza MediaFailure con codigo [1.09ms]
+(pass) M2: superficie CLI > una URL invalida lanza MediaFailure media_invalid_url [0.14ms]
+import: downloading
+(pass) M2: superficie CLI > un fallo sin firma conserva el mensaje historico y codigo download_unknown [0.28ms]
+
+tests/media-transcription.test.ts:
+(pass) Media Transcription & Multimodal Manifest Suite > TR-01: parseTimestamp converts WebVTT and SRT formats correctly [0.07ms]
+(pass) Media Transcription & Multimodal Manifest Suite > TR-02: parseVtt parses cues, cleans tags, and computes word-level timestamps [0.22ms]
+(pass) Media Transcription & Multimodal Manifest Suite > TR-03: searchTimelineText finds query matches with precise intervals [0.14ms]
+(pass) Media Transcription & Multimodal Manifest Suite > TR-04: End-to-end extraction from generated MP4 with embedded subtitles and VMM [702.83ms]
+
+tests/media-universal.test.ts:
+(pass) Instagram canonicalization accepts reels and posts while stripping query parameters [0.13ms]
+(pass) Twitter / X canonicalization normalizes twitter.com to x.com and extracts tweet ID [0.06ms]
+(pass) Direct media URL canonicalization supports audio and video extensions preserving signed parameters [0.24ms]
+(pass) Generic media URL canonicalization accepts https URLs for yt-dlp discovery [0.04ms]
+(pass) Media source security guardrails reject credentials, non-https, and local targets [0.21ms]
+(pass) downloadSocialMedia invokes yt-dlp and parses metadata receipt [1.38ms]
+
+tests/media-cookies.test.ts:
+(pass) cookies por sitio > MC-01: solo se guardan las cookies de los dominios del sitio, en formato cookies.txt [0.22ms]
+(pass) cookies por sitio > MC-02: guardado 0600, listado sin valores, import filtrado y olvido [0.59ms]
+(pass) cookies por sitio > MC-03: la URL decide el sitio; sin cookies guardadas no hay copia [0.29ms]
+(pass) descarga con cookies > MC-04: yt-dlp recibe una copia y se borra al terminar (también si falla) [0.86ms]
+(pass) descarga con cookies > MC-05: sin cookies guardadas, yt-dlp no recibe --cookies [0.37ms]
+
+tests/media-preparation.test.ts:
+(pass) preparation covers a 121-second audio/video source in bounded chunks and reuses a ready generation [4250.87ms]
+(pass) failed preparation resumes verified saved pages without publishing a partial generation [2593.42ms]
+(pass) audio-only and video-only sources mark the absent modality unavailable [1352.41ms]
+
+tests/media-youtube.test.ts:
+(pass) download records the post-move YouTube ID and validates it against the canonical URL [0.67ms]
+(pass) download rejects a post-move ID that differs from the canonical URL [0.38ms]
+(pass) download retries through the embedded web client when YouTube demands bot confirmation [0.42ms]
+(pass) download does not retry when the downloader fails for other reasons [0.24ms]
+(pass) download surfaces the original failure when the embedded retry also fails [0.24ms]
+
+tests/media-export.test.ts:
+(pass) export publishes source and verified full audio/contact-sheet artifacts with a hashed receipt [1395.33ms]
+(pass) export sanitizes an untrusted title and refuses an existing package without changing it [1316.02ms]
+(pass) export refuses a legacy catalog asset without a verified downloader receipt [1318.38ms]
+(pass) concurrent exports to one package name publish once and preserve same-filesystem atomic staging [1326.38ms]
+(pass) publisher failure fails closed and preserves the partial package location [1338.34ms]
+(pass) post-publication verification failure reports the surviving final package path [1356.63ms]
+
+tests/media-trace.test.ts:
+(pass) traza de las tools de medios > un fallo deja call + tool.result con error_code [1.72ms]
+(pass) traza de las tools de medios > una llamada correcta deja ok:true y no filtra rutas locales [0.84ms]
+
+tests/media-tiktok.test.ts:
+(pass) TikTok canonicalization accepts direct videos and short links while dropping tracking parameters [0.06ms]
+(pass) TikTok canonicalization rejects lookalike hosts, private URL syntax and non-video paths [0.05ms]
+(pass) TikTok download receipt matches both the requested direct ID and yt-dlp final page [0.04ms]
+(pass) TikTok downloader obtains its identity and final URL from yt-dlp before returning the file [0.51ms]
+
+tests/media-import.test.ts:
+(pass) YouTube import canonicalizes one video and rejects arbitrary destinations [0.06ms]
+(pass) import job returns immediately, serializes downloads and registers an actual media file [116.09ms]
+(pass) TikTok short-link import canonicalizes the share URL and records the extractor-verified video identity [79.73ms]
+(pass) TikTok import refuses to register a result whose final page ID differs from the extractor ID [37.27ms]
+(pass) failed, oversized and non-media downloads never register an asset [38.67ms]
+(pass) downloaded YouTube ID is canonicalized and must match the requested video [0.17ms]
+(pass) import registers the downloader identity receipt and rejects a mismatched video ID [80.82ms]
+(pass) source lookup prefers the newest registered asset when guided mode refreshes an unverified record [38.19ms]
+(pass) disk guard detects excessive bytes and stops a running downloader [103.05ms]
+(pass) import timeout becomes a failed job and does not register a partial file [31.97ms]
+(pass) stopping the MCP parent terminates its grouped download process [125.17ms]
+
+tests/media-platforms.test.ts:
+(pass) códigos precisos por plataforma > MP-01: cada fallo real tiene su código, mensaje y regla de doctor [0.17ms]
+(pass) códigos precisos por plataforma > MP-01b: DRM real de Vimeo -> media_drm_protected [0.02ms]
+(pass) códigos precisos por plataforma > MP-02: lo de YouTube y lo genérico no cambia [0.02ms]
+(pass) --impersonate chrome > MP-03: TikTok lo usa si el yt-dlp puede (forzado como en producción con curl_cffi) [1.01ms]
+(pass) --impersonate chrome > MP-04: sin curl_cffi (o con un runner inyectado) no se agrega ni se sondea [0.69ms]
+(pass) --impersonate chrome > MP-05: YouTube nunca lo usa (no cambia lo que ya funciona) [0.42ms]
+(pass) --impersonate chrome > MP-06: se pregunta una sola vez por binario [0.35ms]
+(pass) 403 intermitente al bajar datos > MP-07: un 403 de datos se reintenta una vez y el import pasa [0.50ms]
+(pass) 403 intermitente al bajar datos > MP-08: otros errores no se reintentan; dos 403 seguidos sí fallan [0.30ms]
+
+tests/media-ytdlp-signatures.test.ts:
+(pass) M1: firmas de yt-dlp > media_youtube_bot_wall <- ERROR: [youtube] YC5Papilj6E: Sign in to con [0.04ms]
+(pass) M1: firmas de yt-dlp > media_youtube_login_required <- ERROR: [youtube] x: This video is private
+(pass) M1: firmas de yt-dlp > media_rate_limited <- ERROR: Unable to download webpage: HTTP Erro
+(pass) M1: firmas de yt-dlp > media_format_unavailable <- error: Requested format is not available
+(pass) M1: firmas de yt-dlp > media_network_offline <- ERROR: Unable to download webpage: [Errno -3
+(pass) M1: firmas de yt-dlp > media_geo_blocked <- ERROR: This video is not available in your c
+(pass) M1: firmas de yt-dlp > media_source_unavailable <- ERROR: [youtube] x: Video unavailable
+(pass) M1: firmas de yt-dlp > stderr sin firma conocida -> media_download_unknown [0.02ms]
+(pass) M1: firmas de yt-dlp > isBotWallFailure solo para el muro anti-bot [0.02ms]
+(pass) M1: firmas de yt-dlp > la tabla no tiene codigos fuera del catalogo de media [0.03ms]
+
+tests/media-preparation-store.test.ts:
+(pass) artifact fingerprints are stable and include the artifact inputs [0.14ms]
+(pass) store writes private generation and artifact files and reads verified bytes [1.12ms]
+(pass) ready pointer changes only after a generation is ready and failed publication preserves it [1.27ms]
+(pass) matching incomplete generations resume while source changes start a new generation [0.90ms]
+(pass) manifest and artifact tampering are rejected [2.09ms]
+(pass) asset IDs and artifact IDs cannot escape the preparation directory [0.20ms]
+(pass) catalog URL lookup returns only exact active source matches [2.04ms]
+
+tests/media-prepare-cli.test.ts:
+(pass) prepare reuses a registered canonical URL and prints one compact JSON summary [211.85ms]
+(pass) prepare imports a new canonical URL, waits for registration and keeps progress on stderr [242.72ms]
+(pass) prepare rejects invalid URLs and incorrect argument counts before importing [0.65ms]
+import: downloading
+(pass) failed import reports a safe error and never claims preparation succeeded [0.42ms]
+(pass) guided prepare orders preview, confirmation, import, analysis and verified export [82.14ms]
+(pass) guided prepare cancels at URL, picker or confirmation without starting an import [0.48ms]
+(pass) guided prepare refreshes a legacy catalog asset before packaging verified identity [123.65ms]
+(pass) guided prepare retries export in another folder without downloading twice after a collision [88.38ms]
+
+tests/media-video.test.ts:
+11 |  await run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc=size=128x128:rate=2:duration=2','-c:v','mpeg4',file]);
+12 |  const c=new MediaCatalog(join(root,'state'));const a=await c.add(file);const service=new MediaService(c);
+13 |  const result=await service.call('video_frame',{asset_id:a.id,timestamp_seconds:0.5});
+14 |  // src/media/service.ts convierte el error del proveedor en texto de contenido: sin
+15 |  // sacar ese texto a la luz, un proveedor mal instalado o roto falla sin decir nada.
+16 |  if(result.isError) throw new Error(`video_frame: ${result.content[0]?.text??'(sin texto)'}`);
+                                   ^
+error: video_frame: {"error_code":"media_download_unknown","message":"MCP error -32000: Connection closed","detail_sanitized":"MCP error -32000: Connection closed"}
+      at <anonymous> ([worktree]/tests/media-video.test.ts:16:31)
+(fail) installed Video Vision returns a real local frame [113.04ms]
+
+tests/media-audio.test.ts:
+(pass) local audio distinguishes silence, tone and pulse and returns real PNGs [610.82ms]
+(pass) audio scan chunks the complete requested range without gaps and keeps absolute segment times [312.66ms]
+(pass) audio segment windows and decoder support more than the old 60-second cap [148.51ms]
+(pass) graphs include only the requested audio window [375.45ms]
+(pass) audio activity segmentation returns stable windows around short and long silences [1.97ms]
+(pass) audio segment defaults preserve a 120ms pause as a boundary [193.92ms]
+(pass) audio analysis can inspect stereo channels independently and labels derived representation [427.33ms]
+
+tests/media-evidence.test.ts:
+(pass) real stdio MCP aligns B-frames, short excursions and audio and returns the exact JPEG [628.20ms]
+(pass) VFR text flash is untrusted pixels, offsets and stereo channel changes remain independent [263.58ms]
+(pass) silent track absence, steady image control, no path disclosure and cache invalidation [197.70ms]
+(pass) MP4 and distinct flashes at 24 fps [175.85ms]
+(pass) MP4 and distinct flashes at 60 fps [168.99ms]
+
+tests/media-error-codes.test.ts:
+(pass) M0: catalogo de errores de media > todo codigo tiene un mensaje publico no vacio [0.05ms]
+(pass) M0: catalogo de errores de media > media_youtube_bot_wall <- ERROR: [youtube] YC5Papilj6E: Sign in to [0.02ms]
+(pass) M0: catalogo de errores de media > media_youtube_login_required <- ERROR: [youtube] x: Video unavailable; p [0.01ms]
+(pass) M0: catalogo de errores de media > media_rate_limited <- ERROR: Unable to download webpage: HTTP
+(pass) M0: catalogo de errores de media > media_format_unavailable <- error: Requested format is not available
+(pass) M0: catalogo de errores de media > media_network_offline <- ERROR: Unable to download webpage: [Errn
+(pass) M0: catalogo de errores de media > media_geo_blocked <- ERROR: This video is not available in yo
+(pass) M0: catalogo de errores de media > media_source_unavailable <- ERROR: [youtube] x: Video unavailable
+(pass) M0: catalogo de errores de media > media_identity_mismatch <- Downloaded YouTube video identity did no
+(pass) M0: catalogo de errores de media > media_timeout <- Media query timed out
+(pass) M0: catalogo de errores de media > media_too_long <- Import requires playable audio/video of
+(pass) M0: catalogo de errores de media > media_too_large <- Downloaded media exceeds file limit
+(pass) M0: catalogo de errores de media > media_workspace_error <- Downloader returned an unauthorized path
+(pass) M0: catalogo de errores de media > fallo sin firma conocida -> media_download_unknown [0.03ms]
+(pass) M0: catalogo de errores de media > hint.code fuerza el codigo y usa el mensaje del catalogo [0.02ms]
+(pass) M0: catalogo de errores de media > detail_sanitized no filtra URLs, rutas ni tokens y se recorta [0.06ms]
+(pass) M0: el importer emite un codigo estable > bot wall de YouTube queda como media_youtube_bot_wall [0.38ms]
+(pass) M0: el importer emite un codigo estable > timeout y exceso de tamano conservan su codigo [31.02ms]
+
+1 tests failed:
+(fail) installed Video Vision returns a real local frame [113.04ms]
+
+ 140 pass
+ 1 fail
+ 736 expect() calls
+Ran 141 tests across 23 files. [26.39s]

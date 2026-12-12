@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>ISyMCP · Prueba de destellos</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#ecf1fa;color:#192c4b;font:17px/1.5 Ubuntu,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1020px,92%);margin:38px auto 64px}header,nav,.pair{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{color:#4c6081}header strong{color:#47379f}h1{font-size:clamp(30px,5vw,54px);line-height:1.09;letter-spacing:-.045em;margin:32px 0 14px}
+p{margin:10px 0 18px;max-width:75ch}h2{font-size:24px;letter-spacing:-.025em;margin:0}
+section{background:white;padding:clamp(14px,3vw,32px);margin-top:26px;border-radius:16px}
+button,select{font:inherit;color:inherit;border:1px solid #bcc8da;border-radius:8px;padding:8px 14px;background:white;cursor:pointer}
+button:hover,select:hover{border-color:#5035ac}button[aria-pressed=true]{background:#47379f;color:white;border-color:#47379f}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #bc5821;outline-offset:3px}
+#buttons{display:flex;gap:6px}#strip{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:20px}
+figure{margin:0}img{display:block;width:100%;border:1px solid #8597af;border-radius:4px}figcaption{font-size:15px;padding-top:6px}
+figcaption span{color:#546784;display:block}#note{margin-bottom:0;color:#47379f;font-weight:600}
+.track,.axis{display:grid;grid-template-columns:145px 1fr;gap:12px;align-items:center;margin-top:13px;font-size:15px}
+.axis div{display:flex;justify-content:space-between;color:#4c6081}
+.lane{height:28px;position:relative;background:repeating-linear-gradient(90deg,#e7edf7 0,#e7edf7 calc(2% - 1px),#fff calc(2% - 1px),#fff 2%);border-radius:3px}
+.bar{height:100%;position:absolute;background:#47379f;border-radius:2px;min-width:3px}
+.audio{background:#087767}.old{background:#b95320}summary{cursor:pointer;font-weight:600}
+details{margin-top:20px}details img{margin-top:10px}#answers{display:grid;grid-template-columns:1fr 1fr;gap:30px}
+h3{font-size:18px;margin-bottom:4px}small,footer{color:#4c6081}footer{font-size:15px;margin-top:20px}
+@media(max-width:650px){body{font-size:16px}main{margin-top:20px}.track,.axis{grid-template-columns:93px 1fr;gap:5px;font-size:13px}#answers{grid-template-columns:1fr;gap:0}figcaption{font-size:12px}button{font-size:14px;padding:9px}#strip{gap:5px}header{gap:6px}}
+</style>
+<main>
+<header><strong>ISyMCP Video 2.0</strong> <span>Prueba sintética · 25 fps · 2 s</span></header>
+<h1>¿Qué vio Luna en dos segundos?</h1>
+<p>El clip tiene tres destellos blancos y dos tonos. Compara los fotogramas que recibió Luna con lo que pudo localizar en una hoja de 16 imágenes.</p>
+<section>
+<nav><h2>Fotogramas exactos</h2><div id="buttons"></div></nav>
+<div id="strip"></div><p id="note" aria-live="polite"></p>
+<details><summary>Ver la hoja de contacto original</summary><img id="sheet" alt="La celda 12 contiene una imagen blanca. Las demás son negras."></details>
+</section>
+<section>
+<div class="pair"><h2>Intervalos que reportó Luna</h2>
+<select id="pair" aria-label="Elegir pareja de corridas"><option value="0">Primera pareja</option><option value="1">Segunda pareja</option><option value="2">Tercera pareja</option></select></div>
+<div class="axis"><span>Tiempo</span><div><span>0</span><span>0,5</span><span>1</span><span>1,5</span><span>2 s</span></div></div>
+<div id="tracks"></div><p><small>Cada división representa un fotograma de 40 ms. Una marca fina indica un instante sin duración declarada. Los tonos de referencia aparecen en verde.</small></p>
+<div id="answers" aria-live="polite"></div>
+</section>
+<footer>Réplica con respuestas estructuradas · gpt-6-luna · Tres repeticiones del mismo clip. La comparación con Astra y la evaluación de Angel Engine quedan pendientes.</footer>
+</main>
+<script>
+const data=/*DATA*/null;
+const el=id=>document.getElementById(id);
+const make=(tag,str)=>{const n=document.createElement(tag);n.textContent=str??'';return n};
+const fmt=n=>n.toLocaleString('es-ES',{minimumFractionDigits:2,maximumFractionDigits:4});
+el('sheet').src=data.sheet;
+function show(i){
+ const c=data.changes[i];
+ Array.from(el('buttons').children).forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+ el('strip').replaceChildren();
+ c.images.forEach(({src,n,t},j)=>{
+ const f=make('figure'),img=make('img');img.src=src;img.alt=['Antes','Inicio','Después'][j]+' del destello';
+ const cap=make('figcaption',['Antes','Inicio','Después'][j]+' · '+fmt(t)+' s');cap.append(make('span','Cuadro '+n));
+ f.append(img,cap);el('strip').append(f);
+ });
+ el('note').textContent='Del segundo '+fmt(c.start)+' al '+fmt(c.end)+' · '+Math.round(1000*(c.end-c.start))+' ms';
+}
+data.changes.forEach((c,i)=>{const b=make('button',['1 cuadro','2 cuadros','3 cuadros'][i]);b.onclick=()=>show(i);el('buttons').append(b)});
+show(0);
+function lane(label,pairs,style){
+ const row=make('div'),line=make('div');row.className='track';line.className='lane';
+ const time=pairs.map(([s,e])=>fmt(s)+'–'+fmt(e)+' s').join(', ')||'Sin intervalos';
+ line.setAttribute('aria-label',time);line.setAttribute('role','img');line.title=time;
+ pairs.forEach(([s,e])=>{const b=make('div');b.className='bar '+style;b.style.left=s*50+'%';b.style.width=(e-s)*50+'%';line.append(b)});
+ row.append(make('span',label),line);el('tracks').append(row);
+}
+function compare(){
+ el('tracks').replaceChildren();el('answers').replaceChildren();
+ lane('Destellos reales',data.truth.visual,'');lane('Tonos reales',data.truth.audio,'audio');
+ const first=Number(el('pair').value)*2;
+ for(const arm of ['B','C']){
+ const run=data.runs.slice(first,first+2).find(r=>r.arm===arm),obj=JSON.parse(run.raw);
+ const name=arm==='B'?'Video 2.0':'Hoja 4 × 4';
+ lane(name,obj.visual,arm==='B'?'':'old');
+ const panel=make('div');
+ panel.append(make('h3',name+' · '+run.fields.visual.tp+'/3 aciertos'),make('small','Audio '+run.fields.audio.tp+'/2 · '+run.attempted_calls+' llamadas · '+fmt(run.wall_seconds)+' s'),make('p',obj.resumen));
+ el('answers').append(panel);
+ }
+}
+el('pair').onchange=compare;compare();
+</script>
+</html>
