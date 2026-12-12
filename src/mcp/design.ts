@@ -20,4 +20,15 @@ const server = new McpServer(
 );
 registerDesignTools(server);
 registerCloudexDesign(server);
-await server.connect(new StdioServerTransport());
+// TEMP diagnostics for the Windows CI stall (#127).
+const transport = new StdioServerTransport();
+if (process.env.CLOUDEX_DEBUG) {
+  process.stdin.on("data", chunk => console.error(`[srv stdin] ${chunk.length}B ${String(chunk).slice(0, 120)}`));
+  const send = transport.send.bind(transport);
+  transport.send = async message => {
+    console.error(`[srv send] ${JSON.stringify(message).slice(0, 160)}`);
+    await send(message);
+    console.error("[srv sent]");
+  };
+}
+await server.connect(transport);

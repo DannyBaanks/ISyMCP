@@ -90,6 +90,7 @@ export function registerCloudexDesign(server: McpServer): void {
       description: "Contrato JSON Schema completo con las restricciones específicas de cada acción.",
     }, async () => {
       const path = join(checkoutRoot(), "docs", "design", "cloudex", "contracts", `${kind}-v1.schema.json`);
+      if (process.env.CLOUDEX_DEBUG) console.error(`[srv resource] ${uri} exists=${existsSync(path)}`);
       // Check first and read synchronously: on the Windows CI runner an async read of a missing
       // file never answered, so the client waited until its own 60 s timeout.
       if (!existsSync(path)) throw new Error(`No se encontró el contrato ${kind}-v1 en el checkout ISYMCP_CLOUDEX_ROOT.`);
