@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hub de ISyMCP",
+    "description": "Conecta DeepSeek Harness con el hub local de ISyMCP por stdio y le entrega al agente sus cuatro tools como mcp__isymcp__hub_discover, mcp__isymcp__hub_describe, mcp__isymcp__hub_execute y mcp__isymcp__agentspipeline. El conector viaja dentro de este paquete: no descarga nada con npx ni necesita nada en el PATH. El daemon del hub debe existir antes (isymcp hub install --enable); si falta, el conector lo dice y no levanta un hub paralelo. Las tools y sus permisos siguen siendo del hub: este plugin no agrega tools propias ni relaja autorizaciones. Al apagarlo, las tools desaparecen hasta volver a encenderlo."
+  }
+}

@@ -1,8 +1,8 @@
 // tests/github-extension.test.ts — Pruebas unitarias para la extensión de GitHub en ISyMCP.
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
-import { existsSync, unlinkSync, copyFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import {
   loadStoredTokens,
   saveStoredTokens,
@@ -16,25 +16,19 @@ import {
 import { callGitHubApi } from "../src/github/client";
 import { githubCommand } from "../src/github/cli";
 
-const SECRETS_DIR = join(homedir(), ".codex-web-http", "secrets");
-const TOKENS_FILE = join(SECRETS_DIR, "github-tokens.json");
-const BACKUP_FILE = join(SECRETS_DIR, "github-tokens.json.testbak");
-
 describe("ISyMCP GitHub Extension Suite", () => {
+  let originalBridgeHome: string | undefined;
+  let profile: string;
   beforeEach(() => {
-    if (!existsSync(SECRETS_DIR)) mkdirSync(SECRETS_DIR, { recursive: true });
-    if (existsSync(TOKENS_FILE)) {
-      copyFileSync(TOKENS_FILE, BACKUP_FILE);
-    }
+    originalBridgeHome = process.env.CODEX_WEB_HTTP_HOME;
+    profile = mkdtempSync(join(tmpdir(), "isymcp-github-profile-"));
+    process.env.CODEX_WEB_HTTP_HOME = profile;
   });
 
   afterEach(() => {
-    if (existsSync(BACKUP_FILE)) {
-      copyFileSync(BACKUP_FILE, TOKENS_FILE);
-      try { unlinkSync(BACKUP_FILE); } catch {}
-    } else {
-      try { unlinkSync(TOKENS_FILE); } catch {}
-    }
+    if (originalBridgeHome === undefined) delete process.env.CODEX_WEB_HTTP_HOME;
+    else process.env.CODEX_WEB_HTTP_HOME = originalBridgeHome;
+    rmSync(profile, { recursive: true, force: true });
   });
 
   it("GHE-01: Token validation rejects empty or malformed token", async () => {
@@ -83,6 +77,9 @@ describe("ISyMCP GitHub Extension Suite", () => {
     };
 
     saveStoredTokens([mockToken]);
+    const strict = await resolveActiveGitHubToken({ fallbackOnExpired: false, fallbackToCli: false });
+    expect(strict).toMatchObject({ token: null, source: "stored", alias: "expired-token", is_expired: true });
+
     const resolved = await resolveActiveGitHubToken();
     // Debe detectar que el token expiró y no retornarlo como un token válido activo
     if (resolved.alias === "expired-token") {

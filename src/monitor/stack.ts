@@ -55,7 +55,7 @@ export function openBridgeMonitorStack(env: Record<string, string | undefined> =
   const queue = new QueueService(db, authority);
   const worker = new WorkerAdapter({ workerSecret, db });
   const monitor = new MonitorCoordinator(db, worker);
-  const transport = new MonitorRemoteTransport(queue, authority);
+  const transport = new MonitorRemoteTransport(queue, authority, env.ISYMCP_GITHUB_WEBHOOK_SECRET);
   return { db, dbPath, authority, queue, worker, monitor, transport, workerSecret, env };
 }
 

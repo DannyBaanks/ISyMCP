@@ -44,6 +44,8 @@ export interface WebTurnOptions {
   headed?: boolean;
   settleMs?: number;
   deadlineMs?: number;
+  /** Tope de espera mientras ChatGPT sigue generando (boton Detener visible). */
+  busyCapMs?: number;
   /** Si ya hay un chat /c/, no abre otro. */
   conversationUrl?: string;
   /**
@@ -485,6 +487,26 @@ async function waitConversationSettle(page: Page, maxMs = 8_000): Promise<void> 
  * y la respuesta se lee del turno del asistente por DOM, no por el texto
  * localizado "ChatGPT dijo:".
  */
+/**
+ * ChatGPT deja de aceptar turnos cuando una conversacion llega a su longitud
+ * maxima y lo dice con un aviso en lugar de responder (visto 2026-12-11:
+ * "Has alcanzado la longitud maxima para esta conversacion"). Sin detectarlo,
+ * el turno parecia un fallo de envio o de captura.
+ */
+export const CONVERSATION_FULL_RE =
+  /longitud m[aá]xima (?:para|de) esta conversaci[oó]n|maximum (?:conversation )?length for this conversation|reached the maximum length/i;
+
+async function conversationFull(page: Page): Promise<boolean> {
+  const text = await page
+    .evaluate(() => (document.querySelector("main") as HTMLElement | null)?.innerText ?? "")
+    .catch(() => "");
+  return CONVERSATION_FULL_RE.test(text);
+}
+
+function conversationFullError(): Error {
+  return new Error("web_conversation_full: la conversacion de ChatGPT llego a su longitud maxima; usa otra conversacion");
+}
+
 /** Dump decisivo cuando la captura termina vacia (Fase 1 del COMPOSE). */
 async function dumpCaptureFailure(page: Page): Promise<void> {
   try {
@@ -645,13 +667,18 @@ async function sendWebTurnUnlocked(prompt: string, options: WebTurnOptions = {})
     }
   }
   if (!submitted) {
+    if (await conversationFull(page)) throw conversationFullError();
     return { text: "", ms: Math.round(performance.now() - t0), submitted: false, reused, url: page.url() };
   }
 
   // Esperar el turno del asistente. Fase 1: fin real de la generacion via el
   // indicador "Detener" (evita cortar durante "Ha pensado durante N s", que
   // deja texto intermedio estable). Fase 2: lectura estable del ultimo markdown.
-  const deadline = Date.now() + deadlineMs;
+  let deadline = Date.now() + deadlineMs;
+  // Modelos con razonamiento largo (modo "Alta", busqueda en memoria) pasan de
+  // 90 s con el boton Detener visible. Mientras ChatGPT siga generando se
+  // espera hasta este tope; despues de que termina, un margen para leer.
+  const busyCap = Date.now() + Math.max(deadlineMs, options.busyCapMs ?? 15 * 60_000);
   const stopButton = page
     .locator('button[data-testid="stop-button"], button[aria-label*="Detener"], button[aria-label*="Stop"]')
     .filter({ visible: true }).first();
@@ -659,7 +686,7 @@ async function sendWebTurnUnlocked(prompt: string, options: WebTurnOptions = {})
   let lastProgress = "";
   let lastProgressThought: string | undefined = undefined;
   const graceUntil = Date.now() + 10_000;
-  while (Date.now() < deadline) {
+  while (Date.now() < (sawBusy ? busyCap : deadline)) {
     const busy = await stopButton.isVisible().catch(() => false);
     if (busy) sawBusy = true;
     if (sawBusy && !busy) break;
@@ -678,6 +705,7 @@ async function sendWebTurnUnlocked(prompt: string, options: WebTurnOptions = {})
     }
     await page.waitForTimeout(400);
   }
+  if (sawBusy) deadline = Math.min(busyCap, Math.max(deadline, Date.now() + Math.max(15_000, 10 * settleMs)));
   let text = "";
   let stableSince = 0;
   let proven = false;
@@ -710,6 +738,8 @@ async function sendWebTurnUnlocked(prompt: string, options: WebTurnOptions = {})
   // (error nombrado aguas arriba), nunca "lo que mas se parezca".
   if (!proven) text = "";
   if (!text.trim()) await dumpCaptureFailure(page);
+  // Despues del dump (evidencia) y fuera del bucle que el canario ejecuta.
+  if (!text.trim() && await conversationFull(page)) throw conversationFullError();
   const markdown = text.trim() ? await readLastAssistantMarkdown(page, text) : undefined;
   const finalSnapshot = await readLastAssistantSnapshot(page).catch(() => ({ id: "", text: "", thought: undefined }));
   return {

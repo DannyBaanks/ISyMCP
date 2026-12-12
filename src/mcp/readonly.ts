@@ -4,6 +4,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { registerControlCenterMcpTools } from "./gateway";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
+import { registerVideoCardTools } from "../control-center/video";
+import { registerGitHubCardTool } from "../control-center/github";
 import { serverIcon } from "./icon";
 
 /**
@@ -26,6 +28,8 @@ export function createReadOnlyMcpServer(): McpServer {
 
   // Exclusivamente las herramientas de solo lectura y apertura del Control Center
   registerControlCenterMcpTools(server);
+  registerVideoCardTools(server);
+  registerGitHubCardTool(server);
 
   // Recurso oficial: Protocolo de coordinación de agentes
   server.resource(
@@ -46,53 +50,11 @@ export function createReadOnlyMcpServer(): McpServer {
     })
   );
 
-  // Recurso oficial OpenAI Apps SDK: Vista interactiva del Control Center (Página Conectada)
-  server.resource(
-    "isymcp_control_center_ui",
-    "ui://isymcp/control-center",
-    {
-      mimeType: "text/html;profile=mcp-app",
-      description: "ISyMCP Control Center Interactive Dashboard and Command Deck (OpenAI Apps SDK View)",
-    },
-    async () => {
-      const { renderControlCenterEmbeddedHtml } = await import("../control-center/ui");
-      return {
-        contents: [
-          {
-            uri: "ui://isymcp/control-center",
-            mimeType: "text/html;profile=mcp-app",
-            text: renderControlCenterEmbeddedHtml(),
-          },
-        ],
-      };
-    }
-  );
-
-  // Alias estándar de compatibilidad para hosts MCP-UI
-  server.resource(
-    "isymcp_control_center_widget",
-    "ui://widgets/control-center",
-    {
-      mimeType: "text/html",
-      description: "Widget interactivo de ISyMCP Control Center para MCP-UI y clientes compatibles",
-    },
-    async () => {
-      const { renderControlCenterEmbeddedHtml } = await import("../control-center/ui");
-      return {
-        contents: [
-          {
-            uri: "ui://widgets/control-center",
-            mimeType: "text/html",
-            text: renderControlCenterEmbeddedHtml(),
-          },
-        ],
-      };
-    }
-  );
-
   return server;
 }
 
-const server = createReadOnlyMcpServer();
-const transport = new StdioServerTransport();
-await server.connect(transport);
+if (import.meta.main) {
+  const server = createReadOnlyMcpServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}

@@ -318,8 +318,9 @@ export function tunnel(action: string): void {
       console.log("  ○ ningún tunnel-client vivo");
       return;
     }
-    const { keep, duplicates } = splitTunnelOwnership(local);
-    const fmt = (p: typeof local[number]) => `pid ${p.pid} · ${(p.ageSeconds / 3600).toFixed(1)} h · ppid ${p.ppid}${p.profile ? ` · ${p.profile}` : ""}`;
+    const { keep, duplicates } = splitTunnelOwnership(local, ROOT);
+    const fmt = (p: typeof local[number]) => `pid ${p.pid} · ${(p.ageSeconds / 3600).toFixed(1)} h · ppid ${p.ppid}${p.profile ? ` · ${p.profile}` : ""}` +
+      ` · sirve ${p.backendRoot ?? "?"}${p.backendRoot === ROOT ? " (código de esta CLI)" : ""}`;
     console.log(`  ${local.length === 1 ? "●" : "⚠"} ${local.length} tunnel-client vivo(s) — tunnel_id único esperado: 1`);
     console.log(`  propietario: ${fmt(keep[0]!)}`);
     for (const dup of duplicates) console.log(`  duplicado:   ${fmt(dup)}`);

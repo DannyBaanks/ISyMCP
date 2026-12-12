@@ -11,7 +11,8 @@
 // chat la UI tiene que mostrar el historial sin navegar Chrome (que esta
 // serializado y tarda segundos). Se limita a los ultimos MAX_MESSAGES.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bridgeHome } from "./codex-sessions";
 import { publicToolCard, type ToolCard } from "./tool-trace";
@@ -22,7 +23,7 @@ export const MAX_MESSAGES = 200;
 export const MAX_DRAFT_LENGTH = 10_000;
 const SCHEMA = "isymcp.chat/1";
 
-export type ChatErrorKind = "provider_blocked" | "session" | "browser" | "bridge" | "unavailable" | "capture" | "tools_session";
+export type ChatErrorKind = "provider_blocked" | "session" | "browser" | "bridge" | "unavailable" | "capture" | "tools_session" | "conversation_full";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "error";
@@ -65,33 +66,71 @@ export function chatPath(id: string): string | null {
   return CHAT_ID_RE.test(id) ? join(chatsDir(), `${id}.json`) : null;
 }
 
-function ensureDir(): void {
-  mkdirSync(chatsDir(), { recursive: true, mode: 0o700 });
-  securePrivatePath(chatsDir(), true);
+function withChatWriteLock<T>(write: () => T): T {
+  const dir = chatsDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  securePrivatePath(dir, true);
+  // Keep chats in JSON. SQLite serializes writers across processes and releases
+  // the lock if the panel or bridge exits unexpectedly.
+  const mutex = new Database(join(dir, ".write-lock.sqlite"));
+  try {
+    mutex.exec("PRAGMA busy_timeout = 5000");
+    return mutex.transaction(write).immediate();
+  } finally {
+    mutex.close();
+  }
 }
 
-export function saveChat(chat: ChatRecord): void {
-  const path = chatPath(chat.id);
-  if (!path) throw new Error(`chat_id invalido: ${chat.id}`);
-  ensureDir();
+function writeChat(path: string, chat: ChatRecord): void {
   const trimmed = {
     ...chat,
     draft: typeof chat.draft === "string" ? chat.draft.slice(0, MAX_DRAFT_LENGTH) : "",
     messages: chat.messages.slice(-MAX_MESSAGES),
   };
   const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(trimmed, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, path);
-  securePrivatePath(path, false);
+  try {
+    writeFileSync(tmp, `${JSON.stringify(trimmed, null, 2)}\n`, { mode: 0o600 });
+    securePrivatePath(tmp, false);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmp, path);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // Windows readers can temporarily hold the destination open.
+        if (process.platform !== "win32" || !["EPERM", "EACCES", "EEXIST"].includes(code ?? "") || attempt >= 20) throw error;
+        Bun.sleepSync(1 + attempt);
+      }
+    }
+  } catch (error) {
+    try { rmSync(tmp, { force: true }); } catch { /* Preserve the failed write error. */ }
+    throw error;
+  }
 }
 
-export function createChat(title = "Nuevo chat"): ChatRecord {
+export function saveChat(chat: ChatRecord): void {
+  const path = chatPath(chat.id);
+  if (!path) throw new Error(`chat_id invalido: ${chat.id}`);
+  withChatWriteLock(() => writeChat(path, chat));
+}
+
+/** Read the latest record and conditionally save it under the same cross-process lock. */
+export function editChat<T>(id: string, edit: (chat: ChatRecord, save: () => void) => T): T | null {
+  const path = chatPath(id);
+  if (!path || !existsSync(path)) return null;
+  return withChatWriteLock(() => {
+    const chat = loadChat(id);
+    return chat ? edit(chat, () => writeChat(path, chat)) : null;
+  });
+}
+
+export function createChat(title = "Nuevo chat", conversationUrl: string | null = null): ChatRecord {
   const now = new Date().toISOString();
   const chat: ChatRecord = {
     schema: SCHEMA,
     id: `c_${randomBytes(8).toString("hex")}`,
     title: title.trim().slice(0, 80) || "Nuevo chat",
-    conversation_url: null,
+    conversation_url: conversationUrl,
     created_at: now,
     updated_at: now,
     tools_enabled: false,

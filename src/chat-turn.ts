@@ -18,7 +18,7 @@ import { buildChatGPTCommand, CONNECTOR_NAME } from "./mcp/identity";
 import { readTraceSince, toolCards, traceSize, type ToolCard } from "./tool-trace";
 import { classifyWebError } from "./error-taxonomy";
 import {
-  CHAT_ID_RE, createChat, listChats, loadChat, saveChat,
+  CHAT_ID_RE, createChat, editChat, listChats, loadChat,
   type ChatErrorKind, type ChatMessage, type ChatRecord,
 } from "./chats";
 import {
@@ -59,6 +59,7 @@ export function errorKind(message: string): ChatErrorKind {
   if (type === "web_session_missing" || type === "web_session_expired") return "session";
   if (type === "web_page_crashed" || type === "web_browser_missing") return "browser";
   if (type === "web_capture_empty" || type === "web_no_response") return "capture";
+  if (type === "web_conversation_full") return "conversation_full";
   return "bridge";
 }
 
@@ -93,11 +94,7 @@ export function resolveChatByConversationUrl(rawUrl: string, message: string): C
   if (!canonical) throw new ChatTurnError(400, "chat_bad_conversation_url", "conversation_url invalida (se espera https://chatgpt.com/c/<id>)");
   const existing = listChats().find((other) => other.conversation_url === canonical);
   if (existing) return existing;
-  const chat = createChat(deriveTitle(message));
-  chat.conversation_url = canonical;
-  chat.updated_at = new Date().toISOString();
-  saveChat(chat);
-  return chat;
+  return createChat(deriveTitle(message), canonical);
 }
 
 export async function runChatTurn(
@@ -158,14 +155,29 @@ async function turnInsideLock(
   onTools: (cards: ToolCard[]) => void = () => {},
 ): Promise<ChatTurnOutcome> {
   // Releer DENTRO del candado: el turno anterior pudo fijar la /c/.
-  const chat = loadChat(chatId);
-  if (!chat) throw new ChatTurnError(404, "chat_not_found", "chat desconocido");
   const started = Date.now();
+  const chat = editChat(chatId, (current, save) => {
+    const ts = new Date().toISOString();
+    current.messages.push({ role: "user", text: message, ts });
+    if (current.conversation_url === null && current.title === "Nuevo chat") current.title = deriveTitle(message);
+    current.updated_at = ts;
+    save();
+    return current;
+  });
+  if (!chat) throw new ChatTurnError(404, "chat_not_found", "chat desconocido");
   const firstTurn = chat.conversation_url === null;
-  chat.messages.push({ role: "user", text: message, ts: new Date().toISOString() });
-  if (firstTurn && chat.title === "Nuevo chat") chat.title = deriveTitle(message);
-  chat.updated_at = new Date().toISOString();
-  saveChat(chat);
+
+  const recordReply = (reply: ChatMessage, ok: boolean): ChatTurnOutcome => {
+    const updated = editChat(chatId, (current, save) => {
+      current.conversation_url ??= chat.conversation_url;
+      current.messages.push(reply);
+      current.updated_at = reply.ts;
+      save();
+      return current;
+    });
+    if (!updated) throw new ChatTurnError(404, "chat_not_found", "chat desconocido");
+    return { ok, chat: updated, reply };
+  };
 
   // Fase 2: con tools, un token EFIMERO por turno (nunca el de la sesion).
   // Se declaran antes de fail(): fail adjunta las tarjetas del turno.
@@ -184,10 +196,7 @@ async function turnInsideLock(
       role: "error", text, ts: new Date().toISOString(),
       meta: { kind, ms: Date.now() - started, url: chat.conversation_url, ...(detail ? { detail: detail.slice(0, 600) } : {}), ...toolsMeta() },
     };
-    chat.messages.push(reply);
-    chat.updated_at = reply.ts;
-    saveChat(chat);
-    return { ok: false, chat, reply };
+    return recordReply(reply, false);
   };
 
   if (chat.tools_enabled) {
@@ -233,6 +242,7 @@ async function turnInsideLock(
       const text = kind === "session" ? "La sesion de ChatGPT no esta activa (cookies vencidas o faltantes)."
         : kind === "browser" ? "Chrome se cayo y no se pudo recuperar el turno."
           : kind === "capture" ? "ChatGPT no devolvio una respuesta legible a tiempo."
+          : kind === "conversation_full" ? "La conversacion de ChatGPT llego a su longitud maxima."
             : "El bridge local no completo el turno.";
       return fail(kind, text, detail);
     }
@@ -267,9 +277,6 @@ async function turnInsideLock(
         ...toolsMeta(),
       },
     };
-    chat.messages.push(reply);
-    chat.updated_at = reply.ts;
-    saveChat(chat);
-    return { ok: true, chat, reply };
+    return recordReply(reply, true);
   }
 }

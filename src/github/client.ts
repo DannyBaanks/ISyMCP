@@ -8,6 +8,7 @@ export interface GitHubApiResponse<T = unknown> {
   data?: T;
   error?: string;
   rateLimitRemaining?: number;
+  hasNextPage?: boolean;
 }
 
 /**
@@ -71,7 +72,8 @@ export async function callGitHubApi<T = unknown>(
       signal: AbortSignal.timeout(30_000),
     });
 
-    const rateLimitRemaining = Number(res.headers.get("x-ratelimit-remaining") ?? "0");
+    const rateLimitHeader = res.headers.get("x-ratelimit-remaining");
+    const rateLimitRemaining = rateLimitHeader === null ? undefined : Number(rateLimitHeader);
 
     let responseData: unknown = null;
     const contentType = res.headers.get("content-type") || "";
@@ -99,6 +101,7 @@ export async function callGitHubApi<T = unknown>(
       status: res.status,
       data: responseData as T,
       rateLimitRemaining,
+      hasNextPage: /;\s*rel="next"/.test(res.headers.get("link") ?? "") || undefined,
     };
   } catch (err) {
     return {

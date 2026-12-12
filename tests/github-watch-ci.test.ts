@@ -2,18 +2,26 @@ import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openMonitorDatabase, LeaseAuthority, QueueService, MonitorRemoteTransport } from "../src/remote-monitor";
+import { openMonitorDatabase, LeaseAuthority, QueueService, MonitorRemoteTransport, hmacHex } from "../src/remote-monitor";
+import { deliverCiAlert } from "../src/github/cli";
+import { bridgeAuthHeaders } from "../src/local-guard";
 
 describe("GitHub CI Alerts & Monitor Reactive Wake-up", () => {
   let tempDir: string;
   let dbPath: string;
+  let previousToken: string | undefined;
+  const token = "isymcp-monitor-test-token";
 
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), "isymcp-alert-test-"));
     dbPath = join(tempDir, "monitor.sqlite");
+    previousToken = process.env.CODEX_WEB_HTTP_TOKEN;
+    process.env.CODEX_WEB_HTTP_TOKEN = token;
   });
 
   afterEach(() => {
+    if (previousToken === undefined) delete process.env.CODEX_WEB_HTTP_TOKEN;
+    else process.env.CODEX_WEB_HTTP_TOKEN = previousToken;
     try {
       rmSync(tempDir, { recursive: true, force: true });
     } catch {
@@ -60,9 +68,9 @@ describe("GitHub CI Alerts & Monitor Reactive Wake-up", () => {
       const queue = new QueueService(db, authority);
       const transport = new MonitorRemoteTransport(queue, authority);
 
-      const req = new Request("http://127.0.0.1:8799/isymcp/monitor/alert", {
+      const request = (headers: Record<string, string>) => new Request("http://127.0.0.1:8799/isymcp/monitor/alert", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           source: "github",
           title: "PR #58 Passed",
@@ -71,7 +79,10 @@ describe("GitHub CI Alerts & Monitor Reactive Wake-up", () => {
         }),
       });
 
-      const res = await transport.handleHttpRequest(req);
+      const headers = { "Content-Type": "application/json" };
+      expect((await transport.handleHttpRequest(request(headers))).status).toBe(401);
+      expect(db.query("SELECT count(*) AS total FROM tasks").get()).toEqual({ total: 0 });
+      const res = await transport.handleHttpRequest(request(bridgeAuthHeaders(headers)));
       expect(res.status).toBe(200);
       const data = (await res.json()) as any;
       expect(data.accepted).toBe(true);
@@ -86,7 +97,8 @@ describe("GitHub CI Alerts & Monitor Reactive Wake-up", () => {
     try {
       const authority = new LeaseAuthority(db, { ownerSecret: "test-owner-secret-12345678" });
       const queue = new QueueService(db, authority);
-      const transport = new MonitorRemoteTransport(queue, authority);
+      const secret = "isymcp-test-webhook-secret";
+      const transport = new MonitorRemoteTransport(queue, authority, secret);
 
       const webhookBody = {
         action: "completed",
@@ -103,16 +115,25 @@ describe("GitHub CI Alerts & Monitor Reactive Wake-up", () => {
         },
       };
 
-      const req = new Request("http://127.0.0.1:8799/isymcp/monitor/webhook/github", {
+      // Record a signature over the actual bytes, including indentation and Unicode.
+      const body = JSON.stringify({ ...webhookBody, description: "Prueba de CI" }, null, 2);
+      const signature = `sha256=${hmacHex(secret, body)}`;
+      const request = (raw: string, authorization?: string) => new Request("http://127.0.0.1:8799/isymcp/monitor/webhook/github", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-github-event": "workflow_run",
+          ...(authorization ? { "x-hub-signature-256": authorization } : {}),
         },
-        body: JSON.stringify(webhookBody),
+        body: raw,
       });
 
-      const res = await transport.handleHttpRequest(req);
+      const disabled = new MonitorRemoteTransport(queue, authority);
+      expect((await disabled.handleHttpRequest(request(body, signature))).status).toBe(503);
+      expect((await transport.handleHttpRequest(request(body))).status).toBe(401);
+      expect((await transport.handleHttpRequest(request(body + "\n", signature))).status).toBe(401);
+      expect(db.query("SELECT count(*) AS total FROM tasks").get()).toEqual({ total: 0 });
+      const res = await transport.handleHttpRequest(request(body, signature));
       expect(res.status).toBe(200);
       const data = (await res.json()) as any;
       expect(data.accepted).toBe(true);
@@ -125,4 +146,28 @@ describe("GitHub CI Alerts & Monitor Reactive Wake-up", () => {
       db.close();
     }
   }, 15000);
+
+  test("el publicador de watch-ci exige que el monitor confirme la entrega", async () => {
+    let authenticationReceived = false;
+    let accepted = false;
+    let status = 403;
+    const server = Bun.serve({
+      port: 0, hostname: "127.0.0.1",
+      fetch(req) {
+        authenticationReceived = req.headers.get("x-isymcp-token") === token;
+        return Response.json({ accepted }, { status });
+      },
+    });
+    try {
+      const alert = { title: "CI de prueba", summary: "completado" };
+      await expect(deliverCiAlert(String(server.port), alert)).rejects.toThrow("HTTP 403");
+      expect(authenticationReceived).toBe(true);
+      status = 200;
+      await expect(deliverCiAlert(String(server.port), alert)).rejects.toThrow("no confirmó");
+      accepted = true;
+      await expect(deliverCiAlert(String(server.port), alert)).resolves.toBeUndefined();
+    } finally {
+      server.stop(true);
+    }
+  });
 });

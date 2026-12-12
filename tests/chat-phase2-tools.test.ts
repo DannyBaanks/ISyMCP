@@ -200,6 +200,39 @@ describe("traza -> tarjetas", () => {
 });
 
 describe("turno de chat con tools", () => {
+  test.each([true, false])("un turno (éxito=%s) conserva cambios de configuración y borrador", async (success) => {
+    const session = mintSession(ws, { label: "chat-concurrente" });
+    const chat = createChat();
+    saveChat({ ...chat, tools_enabled: true, session_fp: session.fp });
+
+    const edit = (sub: string, body: unknown) => {
+      const url = new URL(`http://127.0.0.1/api/chats/${chat.id}/${sub}`);
+      return handleChatApi(new Request(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }), url, "59999");
+    };
+    const result = await runChatTurn(chat.id, "primer mensaje", config, {
+      async send() {
+        expect((await edit("draft", { draft: "siguiente mensaje", revision: 1 })).status).toBe(200);
+        expect((await edit("config", { tools_enabled: false, session_fp: null })).status).toBe(200);
+        if (!success) throw new Error("fallo simulado");
+        return {
+          text: "respuesta", ms: 1, submitted: true, reused: false,
+          url: "https://chatgpt.com/c/70020000-aaaa-bbbb-cccc-dddddddddddd",
+        };
+      },
+    });
+
+    const expected = { draft: "siguiente mensaje", draft_revision: 1, tools_enabled: false, session_fp: null };
+    expect(result.ok).toBe(success);
+    expect(result.chat).toMatchObject(expected);
+    const saved = loadChat(chat.id);
+    expect(saved).toMatchObject(expected);
+    expect(saved?.messages.map((message) => message.role)).toEqual(["user", success ? "assistant" : "error"]);
+  });
+
   test("token efimero en el prompt, conector seleccionado, tarjetas de la traza, token revocado al final", async () => {
     const session = mintSession(ws, { label: "chat-rw", writable: true });
     const chat = createChat();

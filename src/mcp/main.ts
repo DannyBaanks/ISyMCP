@@ -1,3 +1,4 @@
+import { registerIphoneTools, IPHONE_INSTRUCTIONS } from "../iphone/register";
 // src/mcp/main.ts — entry point del servidor MCP stdio para el túnel.
 //
 // Protocolo: Model Context Protocol sobre stdio (lo que tunnel-client espera
@@ -29,7 +30,7 @@ import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import {
   bridgeHome,
@@ -58,16 +59,22 @@ import { drain, findLive, killSessionExecs, registerLiveExec, writeStdin as stdi
 import { CODEX_TOOLS, buildInstructions } from "./identity";
 import { serverIcon } from "./icon";
 import { registerMediaTools } from "../media/register";
+import { registerVideoCardTools } from "../control-center/video";
+import { registerGitHubCardTool } from "../control-center/github";
 import { registerComfyTools } from "../comfyui/register";
 import { registerGitHubTools } from "../github/register";
 import { registerOpenSwiftTools } from "../openswift/register";
 import { registerHandoffTools } from "../handoff/register";
+import { registerDashSessionTools } from "../dash-sessions/register";
+import { registerAskMailboxTools } from "../ask-mailbox/register";
 import { registerMemoryTools } from "../memory/register";
 import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway";
+import { registerProcessConsoleTools } from "./process-console-tools";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { executeShellCommand } from "../shell/executor";
 import { spawnAgentTui, spawnAgyTui } from "../tui-launcher";
-import { checkGate } from "../permissions";
+import { checkGate, scrubbedEnv } from "../permissions";
+import { adminEnabled, isAdminLabel } from "../admin/state";
 import { registerTableroTools } from "../tablero/register";
 import { appendTrace, sanitizeToolTraceText, sanitizeToolTraceValue } from "../tool-trace";
 import { diagnose, recordError, type BridgeErrorCode } from "../bridge-errors";
@@ -119,7 +126,7 @@ const server = new McpServer({
   version: "0.3.0",
   icons: [serverIcon()],
 }, {
-  instructions: buildInstructions(contract),
+  instructions: buildInstructions(contract) + (!isReadOnly && process.env.ISYMCP_DISABLE_IPHONE !== "1" ? "\n\n" + IPHONE_INSTRUCTIONS : ""),
   // ChatGPT guarda un SNAPSHOT del catalogo al conectar (Write 10 / Read 13 congelado mientras el
   // servidor anuncia 45). El protocolo MCP contempla avisar del cambio: se anuncia la capability
   // y se emite notifications/tools/list_changed al terminar de registrar. OpenAI no documenta que
@@ -353,6 +360,12 @@ function sessionMeta(session: CodexSession) {
   return { fp: session.fp, label: session.label, cwd: session.cwd, writable: session.writable };
 }
 
+function isAdminSession(session: CodexSession): boolean {
+  if (!adminEnabled() || session.nativeOwner) return false;
+  if (isAdminLabel(session.label)) return true;
+  return !!session.parent && readSessions().some((s) => s.fp === session.parent && isAdminLabel(s.label) && !isExpired(s));
+}
+
 function clip(text: string, max = 64 * 1024): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n…[truncado ${text.length - max} bytes]`;
 }
@@ -367,11 +380,14 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
   if (!Array.isArray(command) || command.length === 0 || command.some((c) => typeof c !== "string" || !c.trim())) {
     return fail("command debe ser un argv no vacio de strings");
   }
-  const workdir = resolveWithinReal(session.cwd, typeof cwdArg === "string" && cwdArg ? cwdArg : ".");
+  const admin = isAdminSession(session);
+  const workdir = admin ? resolve(session.cwd, typeof cwdArg === "string" && cwdArg ? cwdArg : ".")
+    : resolveWithinReal(session.cwd, typeof cwdArg === "string" && cwdArg ? cwdArg : ".");
   if (!workdir || !existsSync(workdir) || !statSync(workdir).isDirectory()) {
     return fail(`cwd fuera del workspace o inexistente: ${String(cwdArg ?? ".")}`, { session: sessionMeta(session) });
   }
-  const launch = sandboxPlan(session, workdir, command as string[]);
+  const launch = admin ? { argv: command as string[], backend: "none" as const, env: scrubbedEnv(process.env) }
+    : sandboxPlan(session, workdir, command as string[]);
   if (!launch) {
     return fail(`fail-closed: ${sandboxUnavailableReason()} (sin sandbox no se ejecuta; CODEX_WEB_HTTP_SANDBOX=off solo habilita sesiones writable)`,
       { session: sessionMeta(session) });
@@ -402,7 +418,7 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
         idleOutputMs: launch.backend === "docker" || launch.backend === "codex-windows" ? 1000 : 250,
       };
       const rootFp = session.parent ?? session.fp;
-      const rec = registerLiveExec({ sessionFp: rootFp, command: command as string[], cwd: workdir, proc });
+      const rec = registerLiveExec({ sessionFp: rootFp, command: command as string[], cwd: workdir, proc, persistent: admin });
       trace("exec.bg.spawn", { exec_id: rec.id, writable: session.writable, workdir });
       const initial = await drain(rec, clampInt(captureMs, 0, 5000, 1500));
       return jsonText({
@@ -449,17 +465,19 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
     });
     watchSandboxProcess(launch, proc.exited);
     trace("exec.spawn", { writable: session.writable, workdir });
-    const timer = setTimeout(() => {
+    const timer = admin ? undefined : setTimeout(() => {
       timedOut = true;
       trace("exec.kill", {});
       stopSandboxPlan(launch);
       proc.kill();
     }, execTimeoutMs);
-    const stdout = await new Response(proc.stdout).text();
+    // Drain both pipes concurrently: waiting for stdout EOF before reading
+    // stderr can deadlock a child that fills its stderr pipe.
+    const stdoutPromise = new Response(proc.stdout).text();
+    const stderrPromise = new Response(proc.stderr).text();
+    const [stdout, stderr, exitCode] = await Promise.all([stdoutPromise, stderrPromise, proc.exited]);
     trace("exec.stdout", { len: stdout.length });
-    const stderr = await new Response(proc.stderr).text();
     trace("exec.stderr", { len: stderr.length });
-    const exitCode = await proc.exited;
     trace("exec.exited", { exitCode, timedOut });
     clearTimeout(timer);
     return jsonText({
@@ -482,6 +500,28 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
 
 async function runApplyPatch(session: CodexSession, patch: unknown) {
   if (typeof patch !== "string" || !patch.trim()) return fail("patch requerido");
+  if (isAdminSession(session)) {
+    const native = patch.trimStart().startsWith("*** Begin Patch");
+    if (native) {
+      try {
+        const { applyCodexPatch } = await import("./codex-patch");
+        const absolute = patch.replace(/^(\*\*\* (?:Update|Add|Delete) File: )(.+)$/gm,
+          (_line, prefix: string, path: string) => `${prefix}${resolve(session.cwd, path.trim())}`);
+        const files = applyCodexPatch("/", absolute);
+        return jsonText({ executed: true, format: "codex-native", session: sessionMeta(session), files, exit_code: 0 });
+      } catch (error) { return fail(`patch admin falló: ${String(error)}`, { executed: false, session: sessionMeta(session) }); }
+    }
+    try {
+      const proc = Bun.spawn(["git", "apply", "--unsafe-paths", "--whitespace=nowarn", "-"], {
+        cwd: session.cwd, stdout: "pipe", stderr: "pipe", stdin: "pipe", env: scrubbedEnv(process.env),
+      });
+      proc.stdin.write(patch.endsWith("\n") ? patch : `${patch}\n`);
+      proc.stdin.end();
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return code === 0 ? jsonText({ executed: true, exit_code: code, stdout, stderr, session: sessionMeta(session) })
+        : fail(stderr || stdout || `git apply exit ${code}`, { executed: false, exit_code: code, session: sessionMeta(session) });
+    } catch (error) { return fail(`patch admin falló: ${String(error)}`, { executed: false, session: sessionMeta(session) }); }
+  }
   if (!session.writable) return fail("sesion read-only: apply_patch denegado", { session: sessionMeta(session) });
   const { paths, codexFormat } = patchPaths(patch);
   if (!codexFormat && paths.length === 0) return fail("no se detectaron paths en el patch", { session: sessionMeta(session) });
@@ -579,7 +619,7 @@ const IMAGE_MIME: Record<string, string> = {
 function runViewImage(session: CodexSession, pathArg: unknown) {
   if (typeof pathArg !== "string" || !pathArg.trim()) return fail("path requerido");
   // Real: un symlink del workspace que apunta afuera no sirve para leer fuera.
-  const abs = resolveWithinReal(session.cwd, pathArg);
+  const abs = isAdminSession(session) ? resolve(session.cwd, pathArg) : resolveWithinReal(session.cwd, pathArg);
   if (!abs || !existsSync(abs) || !statSync(abs).isFile()) {
     return fail(`path fuera del workspace o inexistente: ${pathArg}`, { session: sessionMeta(session) });
   }
@@ -656,7 +696,7 @@ function sessionInventory(session: CodexSession) {
     server: serverIdentity(),
     capabilities: capabilities(contract),
     source: "codex-web-http sessions",
-    sandbox: sandboxLabel(session),
+    sandbox: isAdminSession(session) ? "none (admin)" : sandboxLabel(session),
   });
 }
 
@@ -894,7 +934,7 @@ server.registerTool(
     if (session?.nativeOwner) return routeNativeTool(session, "codex_turn_complete", input, contract as "native" | "safe");
     if (session) {
       // Cerrar el turno no deja procesos huérfanos de esa sesion.
-      const killed = killSessionExecs(session.fp);
+      const killed = isAdminSession(session) ? 0 : killSessionExecs(session.fp);
       return jsonText({ completed: true, session: sessionMeta(session), live_execs_killed: killed });
     }
     if (isQueueLeaseToken(token)) return runQueueLeaseTool("codex_turn_complete", token, input);
@@ -1013,6 +1053,10 @@ if (!disableAux) {
   registerOpenSwiftTools(server);
 }
 registerHandoffTools(server);
+// Sesiones de claude-dash / agy-dash: listar (solo lectura) y mandar mensaje (gate agent_spawn).
+registerDashSessionTools(server);
+// Buzón de `isymcp ask --async`: GPT responde con el token de un uso y despierta al worker.
+registerAskMailboxTools(server);
 // Memoria persistente ISyMem × ISyMCP (sin turn_token; permisos revocables en memory-policy.json).
 // Identidad fijada al canal del túnel (defecto 'chatgpt'; ISYMCP_MEMORY_PINNED_AGENT=none para multi-agente local).
 // Block A01: las tools directas `memory_*` y las acciones `memory.*` del gateway comparten la MISMA autoridad.
@@ -1140,8 +1184,15 @@ registerIsyMcpGateway(server, {
 });
 }
 
-// Herramientas discretas de solo lectura para el ISyMCP Control Center / ChatGPT Apps
-registerControlCenterMcpTools(server);
+// Control Center y tarjetas de ChatGPT Apps según el perfil del servidor
+registerControlCenterMcpTools(server, { readOnly: isReadOnly });
+registerVideoCardTools(server);
+registerGitHubCardTool(server);
+
+// Métricas de procesos (ISyTask) y mensajes a una consola registrada: tools tipadas delgadas sobre
+// las acciones process.* / tui.message del gateway (mismo backend, mismos gates).
+registerProcessConsoleTools(server);
+if (!isReadOnly) registerIphoneTools(server);
 
 // Recurso oficial: Protocolo de coordinación de agentes
 server.resource(
@@ -1172,20 +1223,33 @@ await server.connect(transport);
     send: (m: unknown) => Promise<void>;
   };
   const listIds = new Set<number | string>();
+  // tools/call de TODAS las tools (las registradas fuera de main.ts, como process_top, console_list o
+  // ask_reply, no pasan por sessionFrom y no dejaban rastro). Solo nombre, id y resultado: nunca argumentos.
+  const callIds = new Map<number | string, { tool: string; t0: number }>();
   const origOn = t.onmessage?.bind(t);
   if (origOn) {
     t.onmessage = (m, extra) => {
-      const msg = m as { id?: number | string; method?: string };
+      const msg = m as { id?: number | string; method?: string; params?: { name?: unknown } };
       if (msg?.method === "tools/list" && msg.id !== undefined) listIds.add(msg.id);
+      if (msg?.method === "tools/call" && msg.id !== undefined) {
+        const tool = typeof msg.params?.name === "string" ? msg.params.name.slice(0, 80) : "?";
+        callIds.set(msg.id, { tool, t0: Date.now() });
+        trace("rpc.call", { pid: process.pid, tool, rpc_id: msg.id });
+      }
       return origOn(m, extra);
     };
   }
   const origSend = t.send.bind(t);
   t.send = async (m) => {
-    const msg = m as { id?: number | string; result?: { tools?: { name: string }[] } };
+    const msg = m as { id?: number | string; result?: { tools?: { name: string }[]; isError?: boolean }; error?: unknown };
     if (msg?.id !== undefined && listIds.delete(msg.id)) {
       const names = Array.isArray(msg.result?.tools) ? msg.result!.tools!.map((x) => x.name) : [];
       trace("tools.list", { pid: process.pid, count: names.length, has_shell_exec: names.includes("shell_exec") });
+    }
+    const call = msg?.id !== undefined ? callIds.get(msg.id) : undefined;
+    if (call) {
+      callIds.delete(msg.id!);
+      trace("rpc.result", { pid: process.pid, tool: call.tool, rpc_id: msg.id, ok: !msg.error && msg.result?.isError !== true, ms: Date.now() - call.t0 });
     }
     return origSend(m);
   };

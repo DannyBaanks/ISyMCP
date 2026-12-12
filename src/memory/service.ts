@@ -11,7 +11,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { scrubbedEnv } from "../permissions";
 import { markTainted } from "../taint";
 import {
@@ -37,6 +37,13 @@ import {
   type PersonalAccessContext,
   type SensitivityLevel,
 } from "./policy";
+import {
+  classifyDestination,
+  destinationMismatch,
+  destinationWarnings,
+  parseIndexed,
+  type DestinationReceipt,
+} from "./destination";
 
 export interface IsymemRunResult {
   ok: boolean;
@@ -411,6 +418,13 @@ function parseShowMetadata(stdout: string): Record<string, string> {
   const verMatches = [...stdout.matchAll(/\*\*Verified by:\*\*\s*([^·\n]+)/gi)];
   if (verMatches.length > 0) meta.verified_by = verMatches[verMatches.length - 1]![1]!.trim();
   return meta;
+}
+
+/** true solo si la salida de `isymem show` corresponde al archivo `<slug>.md` exacto (no a un prefijo). */
+export function showsExactSlug(showStdout: string, slug: string): boolean {
+  const m = showStdout.match(/^# File:\s*(.+?)\s*$/m);
+  if (!m) return false;
+  return basename(m[1]!) === `${slug}.md`;
 }
 
 function slugifyTitle(title: string): string {
@@ -1173,9 +1187,62 @@ export interface MemoryAddInput {
   claim_kind?: "user_statement" | "observation" | "inference";
   sensitivity?: SensitivityLevel;
   evidence_quote?: string;
+  /**
+   * Contrato de destino: 'shared' exige que la nota acabe en el banco compartido (si no, se rechaza sin escribir);
+   * 'private' exige que NO sea compartida. Omitido = comportamiento anterior, con aviso estructurado.
+   */
+  destination?: "shared" | "private";
 }
 
+/** Recibo del destino efectivo (sin rutas absolutas) para una escritura en `space`. */
+function destinationFor(
+  space: MemorySpace,
+  agent: string,
+  user: string,
+  env: Record<string, string | undefined>,
+  policy: MemoryPolicy,
+): DestinationReceipt {
+  const sharedLabel = resolveSharedBankEnv(env, policy).label;
+  const sharedDir = sharedLabel.startsWith("(") ? null : sharedLabel;
+  const logicalBank =
+    space === "shared" ? "shared" : space === "personal" ? `personal:${normalizeUserId(user, policy.default_user)}` : `agent:${normalizeAgentId(agent, policy.default_agent)}`;
+  const bankDir =
+    space === "shared"
+      ? (sharedDir ?? "")
+      : space === "personal"
+        ? resolvePersonalBankPaths(user, env, policy).bankDir
+        : resolveAgentBankPaths(agent, env, policy).bankDir;
+  return classifyDestination({ space, logicalBank, bankDir, sharedDir, env });
+}
+
+/**
+ * memory_add con contrato de destino: decide visibilidad/persistencia ANTES de escribir, rechaza mismatch
+ * sin escribir, y adjunta recibo (destination) y avisos (warnings) al resultado. La escritura no cambia.
+ */
 export function memoryAdd(input: MemoryAddInput, rawOpts?: MemoryServiceOptions): Record<string, unknown> {
+  const opts = mergeOpts(rawOpts);
+  const env = envOf(opts);
+  const policy = readMemoryPolicy(env);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
+  const space: MemorySpace = input.space === "shared" ? "shared" : input.space === "personal" ? "personal" : "agent";
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
+
+  const receipt = destinationFor(space, agent, user, env, policy);
+  const mismatch = destinationMismatch(input.destination, space);
+  if (mismatch) {
+    appendMemoryAudit({ tool: "memory_add", op: "write", decision: "deny", agent, space, reason: "destination_mismatch" }, env);
+    return { ok: false, error: mismatch, destination: receipt };
+  }
+  const projectNote = Boolean(input.project?.trim()) || input.kind !== undefined || (input.type ?? "project") === "project";
+  const warnings = destinationWarnings({ receipt, implicitSpace: input.space === undefined, projectNote });
+  const res = memoryAddCore(input, rawOpts);
+  const indexed = res.ok ? parseIndexed(String(res.output ?? "")) : null;
+  return { ...res, destination: { ...receipt, indexed }, warnings };
+}
+
+function memoryAddCore(input: MemoryAddInput, rawOpts?: MemoryServiceOptions): Record<string, unknown> {
   const opts = mergeOpts(rawOpts);
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);
@@ -1267,6 +1334,7 @@ export function memoryAdd(input: MemoryAddInput, rawOpts?: MemoryServiceOptions)
 
     const argv = ["add", project, `--${input.kind}`, fullText, "--author", author];
     if (input.link?.trim()) argv.push("--link", normalizeSlug(input.link));
+    if (input.destination) argv.push("--destination", input.destination);
 
     const r = runIsymem(argv, { space, agent, user, author, createIfMissing: true }, env, policy);
     appendMemoryAudit(
@@ -1328,6 +1396,44 @@ export function memoryAdd(input: MemoryAddInput, rawOpts?: MemoryServiceOptions)
   if (project) argv.push("--project", project);
   if (input.why?.trim()) argv.push("--why", input.why.trim());
   if (input.how?.trim()) argv.push("--how", input.how.trim());
+  if (input.destination) argv.push("--destination", input.destination);
+
+  // Idempotencia (solo con el contrato de destino, `destination` definido): si el slug ya existe en este
+  // banco, el mismo contenido no se reescribe y un contenido distinto devuelve conflicto explícito.
+  // Sin `destination` se conserva el comportamiento anterior (p. ej. compose versiona reescribiendo el slug).
+  // `isymem show` resuelve prefijos únicos (show 'hub-intent' devuelve hub-intent-gus.md), así que la
+  // existencia se decide por el archivo exacto de la cabecera `# File:`, nunca por rc=0.
+  const existing = input.destination
+    ? runIsymem(["show", slug], { space, agent, user, author }, env, policy)
+    : { ok: false, exit_code: 1, stdout: "", stderr: "" };
+  if (existing.ok && showsExactSlug(existing.stdout, slug)) {
+    if (existing.stdout.includes(finalBody)) {
+      return {
+        ok: true,
+        mode: "note",
+        idempotent: true,
+        space,
+        ...(space === "agent" ? { agent } : {}),
+        author,
+        slug,
+        ...(project ? { project } : {}),
+        type,
+        evidence,
+        output: "ya existe con el mismo contenido; no se reescribió",
+      };
+    }
+    appendMemoryAudit(
+      { tool: "memory_add", op: "write", decision: "deny", agent, space, project, slug, reason: "slug_conflict" },
+      env,
+    );
+    return {
+      ok: false,
+      space,
+      ...(space === "agent" ? { agent } : {}),
+      slug,
+      error: `CONFLICTO: el slug '${slug}' ya existe en ${space} con contenido distinto. No se sobrescribe; usa otro slug o memory_update.`,
+    };
+  }
 
   const r = runIsymem(argv, { space, agent, author, createIfMissing: true }, env, policy);
   appendMemoryAudit(

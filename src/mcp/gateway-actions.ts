@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { spawnAgentTui } from "../tui-launcher";
 import { checkGate } from "../permissions";
+import { adminEnabled } from "../admin/state";
 import { markTainted } from "../taint";
 import { insertTask, respondTask } from "../monitor/tasks";
 import { join as joinPath } from "node:path";
@@ -61,6 +62,7 @@ export const GLOSSARY_HEADER = {
 export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "errors": "Diagnóstico de fallos del bridge: catálogo de códigos (causa, remedio, quién lo arregla), explicación de un mensaje de error y últimos fallos reales de la máquina (tools, permisos denegados, salud del túnel).",
   "tui": "Orquestación y despliegue de consolas interactivas de agentes (agy, claude, opencode, openisy, isycode, codex, gemini, copilot, droid, kimi, crush, hermes, openclaw) en el escritorio local.",
+  "process": "Métricas de procesos de la máquina vía ISyTask (solo lectura, esquema versionado isytask.process-metrics/v1): top por CPU/memoria/E/S y detalle por PID con identidad (boot_id, pid, starttime).",
   "github": "Operaciones autenticadas con GitHub mediante el token PAT de Danny (DannyBaanks) almacenado en ISyMCP.",
   "monitor": "Coordinación asíncrona, colas de tareas con SQLite WAL y recibos criptográficos HMAC.",
   "media": "Análisis técnico y preparación de archivos de audio y video locales sin salir de la máquina.",
@@ -75,8 +77,26 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "link": "Enlace cifrado E2E entre máquinas (munder-link@1 sobre LAN/Tailscale): peers, estado de oficina y delegación Hive.",
   "compute": "Ejecución remota asíncrona de procesos CPU/WSL2/GPU (ej. PC Xeon Windows con RTX 4060) sobre ISyMCP Link con slots de recursos, streaming de logs y descarga verificada por SHA-256.",
   "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución.",
+  "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva.",
+  "ask": "Buzón de preguntas asíncronas de agentes locales (isymcp ask --async): responder con el token de un solo uso del mensaje y despertar al agente.",
   "compose": "Orquestación fail-closed de especificaciones Compose versionadas en ISyMem (compose.save, compose.dispatch, compose.list, compose.complete) con aprobación local del operador y reconciliación con evidencia."
 };
+
+/** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */
+function registeredConsoles() {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { listConsoles } = require("../console-registry") as typeof import("../console-registry");
+    const { db, env } = openBridgeMonitorStack();
+    try {
+      return listConsoles(db, 50, env);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
 
 /** Entrada del CLI isymcp que las consolas usan para responder. */
 function isymcpCliEntry(): string {
@@ -151,7 +171,7 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       if (!gate.ok) return { ok: false, result: null, error: gate.message };
     }
     // Saltarse los permisos del agente solo desde la CLI local del operador, nunca por el gateway.
-    if (args.dangerously_skip_permissions === true) {
+    if (args.dangerously_skip_permissions === true && !adminEnabled()) {
       return { ok: false, result: null, error: "DENIED: dangerously_skip_permissions solo desde la CLI local (isymcp tui spawn), no por MCP" };
     }
     const res = await spawnAgentTui({
@@ -161,7 +181,7 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       title: args.title ? String(args.title) : undefined,
       mode: args.mode as any,
       terminalPreference: args.terminal as any,
-      dangerouslySkipPermissions: false,
+      dangerouslySkipPermissions: args.dangerously_skip_permissions === true && adminEnabled(),
       includeMonitorHint: args.include_monitor_hint !== false,
       dryRun: args.dryRun === true || args.dry_run === true,
       taskId: args.task_id ? String(args.task_id) : undefined,
@@ -410,6 +430,111 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
         result: { tmux_socket: socket, tmux_session: session, screen: res.screen },
         error: res.ok ? undefined : res.reason,
       };
+    },
+  },
+  {
+    name: "tui.message",
+    family: "tui",
+    aliases: ["console.message"],
+    glossary: {
+      "description": "Envía un mensaje de TEXTO LITERAL a UNA consola registrada (hoy: claude) elegida por su console_id exacto de tui.consoles. Antes de pegar valida destino (sesión exacta, PID del agente no reciclado, agente en primer plano) y que el editor de mensajes esté VACÍO (rehúsa diálogos de confirmación, modo shell o texto a medio escribir). Rechaza controles y prefijos de modo (/ ! # ?). Devuelve un recibo: PREPARED → DELIVERED_TO_EDITOR → SUBMITTED; nunca 'reconocido' (la TUI no emite ACK). Si queda incierto NO reinyecta: reintenta con el mismo message_id para leer el recibo. Requiere el permiso agent_spawn del operador.",
+      "parameters": {
+        "console_id": "string (obligatorio: con-xxxxxxxx exacto de tui.consoles; no acepta sesión tmux, socket ni PID)",
+        "text": "string (obligatorio: texto literal, hasta 4000 caracteres / 200 líneas; multilínea = un solo mensaje)",
+        "message_id": "string (opcional, 8-64 [A-Za-z0-9._:-]: idempotencia; el mismo id nunca se envía dos veces)",
+        "submit": "boolean (opcional, por defecto true; false = deja el texto en el editor sin Enter)"
+      },
+      "example": {
+        "action": "tui.message",
+        "arguments": { "console_id": "con-8f3a19c2", "text": "Cuando termines, corre también los tests de regresión.", "message_id": "dot-20261203-0001" }
+      }
+    },
+    handler: async (args) => {
+      const { sendConsoleMessage } = await import("../console-message");
+      const { db, workerSecret } = openBridgeMonitorStack();
+      try {
+        const res = await sendConsoleMessage(db, {
+          console_id: args.console_id, text: args.text, message_id: args.message_id, submit: args.submit,
+        }, {
+          hmacSecret: workerSecret,
+          gate: (detail) => checkGate("agent_spawn", "tui.message", detail),
+        });
+        return { ok: res.ok, result: res.receipt ?? null, error: res.ok ? undefined : res.error };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      } finally {
+        db.close();
+      }
+    },
+  },
+  {
+    name: "tui.message_status",
+    family: "tui",
+    aliases: ["console.message_status"],
+    glossary: {
+      "description": "Recibo de un mensaje enviado con tui.message (estado, línea de tiempo, sha256 del texto; nunca el texto). Solo lectura.",
+      "parameters": { "message_id": "string (obligatorio)" },
+      "example": { "action": "tui.message_status", "arguments": { "message_id": "dot-20261203-0001" } }
+    },
+    handler: async (args) => {
+      const { getMessageReceipt } = await import("../console-message");
+      const { db } = openBridgeMonitorStack();
+      try {
+        const id = String(args.message_id ?? "");
+        if (!id) return { ok: false, result: null, error: "tui.message_status requiere message_id" };
+        const r = getMessageReceipt(db, id);
+        return r ? { ok: true, result: r } : { ok: false, result: null, error: `message_not_found:${id}` };
+      } finally {
+        db.close();
+      }
+    },
+  },
+  {
+    name: "process.top",
+    family: "process",
+    aliases: ["processes", "process.list"],
+    glossary: {
+      "description": "Procesos que más consumen (ISyTask, esquema isytask.process-metrics/v1): CPU % de TODA la máquina, memoria privada residente, E/S de almacenamiento bytes/s, hilos, estado, pid/ppid e identidad (boot_id, pid, starttime). null + cpu_unknown/io_unknown = no medido (frío o no legible), distinto de 0. Sin argv, entorno ni rutas. Todas las consultas comparten un snapshot (caché ~2 s). console_id aparece solo si el registro verifica el vínculo; ver un proceso no da permiso para controlarlo. Solo lectura.",
+      "parameters": {
+        "sort": "'cpu' (defecto) | 'mem' | 'io' | 'pid'",
+        "limit": "number 1..100 (defecto 10)",
+        "min_cpu_pct": "number (opcional)",
+        "min_mem_bytes": "number (opcional)",
+        "min_io_bps": "number (opcional)",
+        "include_kernel": "boolean (opcional, defecto false)"
+      },
+      "example": { "action": "process.top", "arguments": { "sort": "cpu", "limit": 10 } }
+    },
+    handler: async (args) => {
+      const { processMetricsDisabled, processTop } = await import("../process-metrics");
+      if (processMetricsDisabled()) return { ok: false, result: null, error: "process_metrics_disabled (ISYMCP_DISABLE_PROCESS_METRICS=1)" };
+      try {
+        return { ok: true, result: await processTop(args, { consoles: registeredConsoles }) };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      }
+    },
+  },
+  {
+    name: "process.get",
+    family: "process",
+    glossary: {
+      "description": "Detalle de UN proceso por PID (mismo esquema que process.top). Pasa starttime_ticks/boot_id de una lectura anterior para exigir que sea el MISMO proceso: si el PID se recicló responde identity_mismatch. Solo lectura.",
+      "parameters": {
+        "pid": "number (obligatorio)",
+        "starttime_ticks": "number (opcional: identidad esperada)",
+        "boot_id": "string (opcional: identidad esperada)"
+      },
+      "example": { "action": "process.get", "arguments": { "pid": 1234 } }
+    },
+    handler: async (args) => {
+      const { processMetricsDisabled, processGet } = await import("../process-metrics");
+      if (processMetricsDisabled()) return { ok: false, result: null, error: "process_metrics_disabled (ISYMCP_DISABLE_PROCESS_METRICS=1)" };
+      try {
+        return { ok: true, result: await processGet(args, { consoles: registeredConsoles }) };
+      } catch (e) {
+        return { ok: false, result: null, error: (e as Error).message };
+      }
     },
   },
   {
@@ -895,6 +1020,54 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       result: res,
       error: res.ok ? undefined : res.stderr || `Comando falló con código ${res.exit_code}`,
     };
+    },
+  },
+  {
+    name: "shell.start",
+    family: "shell",
+    glossary: {
+      description: "Inicia un comando en segundo plano en el host; sobrevive a la llamada MCP y no tiene límite de duración. Requiere admin.",
+      parameters: { command: "Comando bash", cwd: "Directorio de trabajo opcional" },
+      example: { action: "shell.start", arguments: { command: "sleep 10; echo listo" } },
+    },
+    handler: async (args) => {
+      if (!adminEnabled()) return { ok: false, result: null, error: "DENIED: shell.start requiere isymcp admin on" };
+      const gate = checkGate("host_shell", "shell.start", { command: String(args.command ?? ""), cwd: args.cwd });
+      if (!gate.ok) return { ok: false, result: null, error: gate.message };
+      const { startAdminJob } = await import("../admin/jobs");
+      const { getActiveCwd } = await import("../shell/executor");
+      return { ok: true, result: await startAdminJob(String(args.command ?? ""), args.cwd ? String(args.cwd) : getActiveCwd()) };
+    },
+  },
+  {
+    name: "shell.read",
+    family: "shell",
+    glossary: {
+      description: "Lee el estado y hasta 64 KiB por stream de un trabajo de shell.start; devuelve offsets para continuar.",
+      parameters: { id: "ID del trabajo", stdout_offset: "Offset en bytes opcional", stderr_offset: "Offset en bytes opcional" },
+      example: { action: "shell.read", arguments: { id: "aj_0123456789abcdef01234567" } },
+    },
+    handler: async (args) => {
+      if (!adminEnabled()) return { ok: false, result: null, error: "DENIED: shell.read requiere isymcp admin on" };
+      const { readAdminJob } = await import("../admin/jobs");
+      return { ok: true, result: readAdminJob(String(args.id ?? ""), Number(args.stdout_offset ?? 0), Number(args.stderr_offset ?? 0)) };
+    },
+  },
+  {
+    name: "shell.stop",
+    family: "shell",
+    glossary: {
+      description: "Envía SIGTERM al grupo de procesos de un trabajo de shell.start después de verificar su identidad.",
+      parameters: { id: "ID del trabajo" },
+      example: { action: "shell.stop", arguments: { id: "aj_0123456789abcdef01234567" } },
+    },
+    handler: async (args) => {
+      if (!adminEnabled()) return { ok: false, result: null, error: "DENIED: shell.stop requiere isymcp admin on" };
+      const gate = checkGate("host_shell", "shell.stop", { job_id: String(args.id ?? "") });
+      if (!gate.ok) return { ok: false, result: null, error: gate.message };
+      const { stopAdminJob } = await import("../admin/jobs");
+      stopAdminJob(String(args.id ?? ""));
+      return { ok: true, result: { stopped: true } };
     },
   },
   {
@@ -1851,6 +2024,59 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
     },
   },
   // ─── Familia compose (ISyMCP Compose Dispatch) ────────────────────────────
+  {
+    name: "dash.sessions",
+    family: "dash",
+    aliases: ["dash.list", "dash_sessions", "sessions"],
+    glossary: {
+      "description": "Lista las sesiones de claude-dash y agy-dash: id estable ('claude:<uuid>' / 'agy:<uuid>'), status (busy/background/idle/saved/hibernated) con etiqueta (En tarea/Libre/Guardado...), título, edad, % de contexto, carpeta y deliverable (si dash.send le puede escribir). Vivas primero.",
+      "parameters": {
+        "dash": "string (opcional: all | claude | agy; por defecto all)",
+        "limit": "number (opcional, máximo por dashboard, por defecto 40)",
+        "include_saved": "boolean (opcional, false = solo vivas)"
+      },
+      "example": { "action": "dash.sessions", "arguments": { "include_saved": false } }
+    },
+    handler: async (args) => {
+      const { dashSessionsAction } = await import("../dash-sessions/register");
+      return dashSessionsAction(args);
+    },
+  },
+  {
+    name: "dash.send",
+    family: "dash",
+    aliases: ["dash_send", "dash.message"],
+    glossary: {
+      "description": "Manda un mensaje a una sesión viva de claude-dash o agy-dash por su id de dash.sessions: lo pega en su terminal tmux (bracketed paste, multilínea = un mensaje) y pulsa Enter.",
+      "parameters": {
+        "id": "string (obligatorio: 'claude:<uuid>' o 'agy:<uuid>'; vale un prefijo único)",
+        "text": "string (obligatorio: mensaje o comando slash)",
+        "submit": "boolean (opcional, por defecto true)"
+      },
+      "example": { "action": "dash.send", "arguments": { "id": "claude:9b532f6d", "text": "¿Cómo vas con los tests?" } }
+    },
+    handler: async (args) => {
+      const { dashSendAction } = await import("../dash-sessions/register");
+      return dashSendAction(args);
+    },
+  },
+  {
+    name: "ask.reply",
+    family: "ask",
+    aliases: ["ask_reply", "reply"],
+    glossary: {
+      "description": "Responde a una pregunta asíncrona de un agente local (isymcp ask --async) con el token isyask-… que trae el mensaje: deja la respuesta en su buzón y lo despierta. Un uso por token; caduca.",
+      "parameters": {
+        "token": "string (obligatorio: isyask-<32 hex>, tal cual viene en el mensaje)",
+        "text": "string (obligatorio: la respuesta completa)"
+      },
+      "example": { "action": "ask.reply", "arguments": { "token": "isyask-0123456789abcdef0123456789abcdef", "text": "Sí, sigue con la fase V-A." } }
+    },
+    handler: async (args) => {
+      const { askReplyAction } = await import("../ask-mailbox/register");
+      return askReplyAction(args);
+    },
+  },
   {
     name: "compose.save",
     family: "compose",

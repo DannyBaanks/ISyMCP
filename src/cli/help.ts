@@ -101,7 +101,13 @@ export function help(): void {
   isymcp canary status       ultimo resultado
   isymcp canary schedule [--apply]   programacion diaria (systemd / Task Scheduler; sin --apply: solo muestra)
   isymcp canary unschedule [--apply]
+  isymcp duet on [2h]        Claude Duet: permiso temporal abierto (máx 24h); levanta servidor+túnel si hace falta
+  isymcp duet off|status|stop revoca el permiso | estado y URL del conector | para servidor y túnel
+
   isymcp allow [status]      permisos del operador para lo que ejecuta código (cerrados por defecto)
+  isymcp admin on|off|status  acceso amplio sin caducidad; on/off requieren sudo local
+  isymcp admin token         muestra los tokens admin vivos, listos para pegar en ChatGPT
+  isymcp admin dot [off|status]  admin persistente tras reiniciar + token fijo para ChatGPT Dot
   isymcp allow shell on|off  shell_exec en el host sin sandbox
   isymcp allow agents on|off abrir consolas de agentes y pegarles tareas desde ChatGPT
                              on caduca a las 12 h; --for 30m|2h|1d (máx 24h) o --forever

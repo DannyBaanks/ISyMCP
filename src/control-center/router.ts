@@ -8,6 +8,8 @@ import {
   getControlCenterProtocol,
   executeIsyMcpCli,
 } from "./service";
+import { handleVideoCardApi } from "./video";
+import { handleGitHubCardApi } from "./github";
 import type { ControlCenterDispatchRequest, CliExecutionRequest } from "./contracts";
 
 const CORS_HEADERS: Record<string, string> = {
@@ -27,6 +29,12 @@ export async function handleControlCenterApi(
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+
+  if (path === "/api/control-center/video/library" || path === "/api/control-center/video/preview") {
+    return handleVideoCardApi(req, path.endsWith("/library"));
+  }
+
+  if (path === "/api/control-center/github") return handleGitHubCardApi(req);
 
   // 1. Overview / Health
   if (path === "/api/control-center/overview" && req.method === "GET") {
@@ -63,6 +71,28 @@ export async function handleControlCenterApi(
         ...CORS_HEADERS,
       },
     });
+  }
+
+  if (path === "/api/control-center/tasks" && req.method === "POST") {
+    const { submitOperatorTask } = await import("./operator-service");
+    const result = await submitOperatorTask(await req.json().catch(() => null));
+    return Response.json(result.data, { status: result.status, headers: CORS_HEADERS });
+  }
+  if (path === "/api/control-center/agents" && req.method === "GET") {
+    const { listConsoles } = await import("../console-registry");
+    const { openBridgeMonitorStack } = await import("../remote-monitor");
+    const { db, env } = openBridgeMonitorStack();
+    try {
+      const consoles = listConsoles(db, 100, env).map(c => ({ console_id:c.console_id, name:c.title || c.agent, agent:c.agent, alive:c.alive, state:c.state }));
+      return Response.json({ ok:true, consoles }, { headers:CORS_HEADERS });
+    } finally { db.close(); }
+  }
+  if (path === "/api/control-center/diagnostic" && req.method === "GET") {
+    const { runDoctor } = await import("../doctor");
+    const report = runDoctor();
+    return Response.json({ ok: report.ok, checked_at: new Date().toISOString(), checks: report.checks,
+      summary: { correct: report.checks.filter(c => c.status === "ok").length, warnings: report.checks.filter(c => c.status === "warn").length, failed: report.errors.length },
+    }, { headers: CORS_HEADERS });
   }
 
   // 4. Aprobación de tareas en AWAITING_APPROVAL (con verificación de workspace)

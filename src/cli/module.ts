@@ -3,6 +3,7 @@
 // isymcp.ts era una sola cadena `if (cmd === ...) else if ...` de ~40 comandos. Los comandos migrados
 // viven en src/cli/commands/<nombre>.ts y exportan un CliModule; el router los busca por nombre.
 import { allowModule, taintModule } from "./commands/allow";
+import { adminModule } from "./commands/admin";
 import { phoneModule } from "./commands/phone";
 import { openswiftModule } from "./commands/openswift";
 import { hubModule } from "./commands/hub";
@@ -25,6 +26,7 @@ import { linkModule } from "./commands/link";
 import { computeModule } from "./commands/compute";
 import { memoryModule } from "./commands/memory";
 import { composeModule } from "./commands/compose";
+import { duetModule } from "./commands/duet";
 
 export interface CliContext {
   /** Raíz del repo (para rutas como backups/). */
@@ -40,13 +42,13 @@ export interface CliModule {
 }
 
 export const CLI_MODULES: CliModule[] = [
-  allowModule, taintModule, phoneModule, openswiftModule, harnessModule, tuiModule, hubModule,
+  adminModule, allowModule, taintModule, phoneModule, openswiftModule, harnessModule, tuiModule, hubModule,
   upModule, downModule, serverModule, tunnelModule,
   askModule, codexModule, conversationModule, modelsModule, commandModule, sessionModule,
   monitorModule, protocolModule,
   healthModule, metricsModule, smokeModule, doctorModule, treeModule, canaryModule, logsModule,
   panelModule, uiModule, execModule, fuzzModule, versionModule, helpModule, dashModule, sandboxModule,
-  hiveModule, linkModule, computeModule, memoryModule, composeModule,
+  hiveModule, linkModule, computeModule, memoryModule, composeModule, duetModule,
   nativeBrowserModule, tableroModule, mediaModule, comfyModule, githubModule,
 ];
 

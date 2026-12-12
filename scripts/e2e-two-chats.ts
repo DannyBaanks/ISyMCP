@@ -11,6 +11,7 @@
 import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { bridgeAuthHeaders } from "../src/local-guard";
 
 const ROOT = join(import.meta.dir, "..");
 const BRIDGE_PORT = process.argv[2] ?? "8795";
@@ -29,6 +30,7 @@ const env = {
   // El storage-state real vive en ~/.codex-web-http aunque el HOME del bridge sea temporal.
   CODEX_WEB_HTTP_STATE_PATH: process.env.CODEX_WEB_HTTP_STATE_PATH ?? join(homedir(), ".codex-web-http", "storage-state.json"),
 };
+const headers = bridgeAuthHeaders({ "content-type": "application/json" }, env);
 const logDir = join(homedir(), ".codex-web-http", "run");
 mkdirSync(logDir, { recursive: true });
 const bridge = Bun.spawn(["bun", "run", join(ROOT, "src", "cli.ts")], {
@@ -42,7 +44,7 @@ const P = `http://127.0.0.1:${PANEL_PORT}`;
 async function api(path: string, body?: unknown) {
   const res = await fetch(`${P}${path}`, {
     method: body === undefined ? "GET" : "POST",
-    headers: { "content-type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, json: (await res.json()) as Record<string, any> };
@@ -55,7 +57,7 @@ let pass = false;
 let urls: Record<string, string | null> = {};
 try {
   for (let i = 0; i < 60; i++) {
-    try { if ((await fetch(`http://127.0.0.1:${BRIDGE_PORT}/health`)).ok && (await fetch(`${P}/api/chats`)).ok) break; } catch { /* arrancando */ }
+    try { if ((await fetch(`http://127.0.0.1:${BRIDGE_PORT}/health`, { headers })).ok && (await fetch(`${P}/ready`)).ok) break; } catch { /* arrancando */ }
     await Bun.sleep(500);
   }
   const A = (await api("/api/chats", {})).json.id as string;

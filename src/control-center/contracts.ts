@@ -1,5 +1,6 @@
 // src/control-center/contracts.ts — Tipos y contratos para el ISyMCP Control Center.
 
+import type { TaskCounts } from "./operator-service";
 import type { TaskState } from "../remote-monitor";
 
 export interface ServiceHealthItem {
@@ -13,11 +14,13 @@ export interface ServiceHealthItem {
 
 export interface ControlCenterOverview {
   ts: string;
+  computer?: { name: string; platform: string };
   services: ServiceHealthItem[];
   monitor: {
     status: "up" | "down";
     url: string;
     pid: number | null;
+    counts?: TaskCounts;
     activeLeasesCount: number;
     totalTasksCount: number;
     unackedTasksCount: number;
@@ -37,6 +40,8 @@ export interface ControlCenterOverview {
 }
 
 export interface ControlCenterTaskItem {
+  recipient?: { console_id: string; name: string; agent: string } | null;
+  reason?: string;
   task_id: string;
   operation_id: string;
   workspace_id: string;

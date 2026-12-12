@@ -40,6 +40,7 @@ export interface LiveExec {
   startedAt: number;
   lastTouched: number;
   expiresAt: number;
+  persistent?: boolean;
   out: string;
   err: string;
   /** Indice de lo ya devuelto al llamador (delta = out.slice(outMark)). */
@@ -99,8 +100,8 @@ function attachStream(stream: ReadableStream<Uint8Array>, rec: LiveExec, key: "o
   })();
 }
 
-export function registerLiveExec(input: { sessionFp: string; command: string[]; cwd: string; proc: BgProc }): LiveExec {
-  if (live.size >= MAX_LIVE) {
+export function registerLiveExec(input: { sessionFp: string; command: string[]; cwd: string; proc: BgProc; persistent?: boolean }): LiveExec {
+  if (!input.persistent && live.size >= MAX_LIVE) {
     killUnregisteredProc(input.proc);
     throw new Error(`limite de procesos en segundo plano alcanzado (${MAX_LIVE}); cierra los vivos con codex_turn_complete`);
   }
@@ -114,7 +115,8 @@ export function registerLiveExec(input: { sessionFp: string; command: string[]; 
     proc: input.proc,
     startedAt: now,
     lastTouched: now,
-    expiresAt: now + bgTtlMs(),
+    expiresAt: input.persistent ? 253402300799999 : now + bgTtlMs(),
+    persistent: input.persistent,
     out: "",
     err: "",
     outMark: 0,
@@ -310,7 +312,7 @@ export interface WriteStdinOpts {
 /** Escribe al stdin (o manda señal), drena y devuelve el delta de salida. */
 export async function writeStdin(rec: LiveExec, data: string, opts: WriteStdinOpts): Promise<DrainOut & { wrote: number }> {
   rec.lastTouched = Date.now();
-  rec.expiresAt = rec.lastTouched + bgTtlMs();
+  rec.expiresAt = rec.persistent ? 253402300799999 : rec.lastTouched + bgTtlMs();
   let wrote = 0;
   if (opts.signal === "KILL" || opts.signal === "TERM") {
     try {

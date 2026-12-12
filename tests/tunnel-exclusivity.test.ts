@@ -2,7 +2,7 @@
 // Dos processes sobre el mismo tunnel_id se reparten los requests del control plane; la petición
 // puede caer en un backend distinto del que anunció el catálogo y aparece "Tool not found".
 import { describe, expect, it } from "bun:test";
-import { splitTunnelOwnership, liveTunnelProcesses, type TunnelProcess } from "../src/tunnel-routing";
+import { backendRootOf, splitTunnelOwnership, liveTunnelProcesses, type TunnelProcess } from "../src/tunnel-routing";
 
 const proc = (pid: number, ageSeconds: number, profile = "isymcp-native-media"): TunnelProcess =>
   ({ pid, ppid: 1, ageSeconds, profile });
@@ -50,5 +50,22 @@ describe("propietario único del tunnel", () => {
     for (let i = 1; i < found.length; i++) {
       expect(found[i - 1]!.ageSeconds).toBeGreaterThanOrEqual(found[i]!.ageSeconds);
     }
+  });
+});
+
+describe("propietario = el túnel que sirve el código de esta CLI", () => {
+  const at = (pid: number, age: number, backendRoot?: string): TunnelProcess => ({ ...proc(pid, age), ...(backendRoot ? { backendRoot } : {}) });
+  it("TE-07: un túnel viejo con otro checkout no gana al nuevo con el checkout actual (2026-12-02)", () => {
+    const { keep, duplicates } = splitTunnelOwnership([at(49511, 33_000, "/old/ISyMCP"), at(1384367, 7_000, "/cur")], "/cur");
+    expect(keep.map((p) => p.pid)).toEqual([1384367]);
+    expect(duplicates.map((p) => p.pid)).toEqual([49511]);
+  });
+  it("TE-08: si ninguno o varios sirven el checkout actual, se vuelve a la regla del más antiguo", () => {
+    expect(splitTunnelOwnership([at(1, 900, "/a"), at(2, 100, "/b")], "/cur").keep[0]!.pid).toBe(1);
+    expect(splitTunnelOwnership([at(1, 900, "/cur"), at(2, 100, "/cur")], "/cur").keep[0]!.pid).toBe(1);
+  });
+  it("TE-09: backendRootOf lee el checkout del argv de bun run …/src/mcp/main.ts", () => {
+    expect(backendRootOf(["bun", "run", "/srv/checkouts/ISyMCP Git/ISyMCP/src/mcp/main.ts", "--contract", "native"].join("\0"))).toBe("/srv/checkouts/ISyMCP Git/ISyMCP");
+    expect(backendRootOf(["bun", "run", "/x/src/mcp/media.ts"].join("\0"))).toBeNull();
   });
 });
