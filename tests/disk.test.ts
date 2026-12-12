@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { classify, inheritFromRoot, isDeletableTarget, isAllowedPath } from "../src/disk/policy";
 import { buildPlan, planId, type PlanItem } from "../src/disk/plan";
 import { applyPlan } from "../src/disk/apply";
-import { scanTree, type Entry, type ScanResult } from "../src/disk/scan";
+import { scanTree, scanBaobabTree, findBaobabScanner, type Entry, type ScanResult } from "../src/disk/scan";
+import { runDiskView } from "../src/disk/service";
 
 function asScan(root: string, items: PlanItem[]): ScanResult {
   return {
@@ -218,7 +219,7 @@ describe("apply", () => {
 });
 
 describe("scan", () => {
-  test("finds directory sizes with du and sorts descending", async () => {
+  test("finds directory sizes and sorts descending", async () => {
     const big = fixture("scan/big", 2 * 1024 * 1024);
     fixture("scan/small", 1024);
     const scan = await scanTree(join(base, "scan"), 1, 30_000);
@@ -227,5 +228,66 @@ describe("scan", () => {
     expect(first.path).toBe(big);
     expect(first.bytes).toBeGreaterThanOrEqual(2 * 1024 * 1024);
     expect(scan.entries[0]!.bytes).toBeGreaterThanOrEqual(scan.entries[1]!.bytes);
+  }, 120_000);
+
+  test("scanBaobabTree returns hierarchical tree, elements, percent, ascii_tree, and largest_files", async () => {
+    fixture("baobab/alpha/nested", 512 * 1024);
+    fixture("baobab/beta", 128 * 1024);
+    const hasZig = Boolean(findBaobabScanner());
+    const res = await scanBaobabTree(join(base, "baobab"), { depth: 3, maxChildren: 10, topFiles: 5, minFileBytes: 1024 });
+    expect(res.engine).toBe(hasZig ? "baobab_zig" : "du");
+    expect(res.tree.children.length).toBeGreaterThanOrEqual(2);
+    expect(res.tree.children[0]!.name).toBe("alpha");
+    expect(res.tree.children[0]!.percent).toBeGreaterThan(50);
+    expect(res.tree.children[0]!.children[0]!.name).toBe("nested");
+    expect(res.largest_files.length).toBeGreaterThanOrEqual(2);
+    expect(res.largest_files[0]!.bytes).toBeGreaterThanOrEqual(512 * 1024);
+    expect(res.ascii_tree).toContain("alpha/");
+    if (hasZig) {
+      expect(res.tree.elements).toBeGreaterThanOrEqual(5);
+      expect(res.tree.mtime).toBeGreaterThan(0);
+    }
+  }, 120_000);
+
+  test("scanBaobabTree supports explicit du fallback", async () => {
+    fixture("baobab_du/one", 64 * 1024);
+    const res = await scanBaobabTree(join(base, "baobab_du"), { depth: 2, engine: "du" });
+    expect(res.engine).toBe("du");
+    expect(res.tree.children[0]!.name).toBe("one");
+  }, 60_000);
+
+  test("runDiskView renders valid Baobab ring and treemap PNGs with _mcp_image", async () => {
+    fixture("view/heavy/cache", 256 * 1024);
+    fixture("view/medium", 64 * 1024);
+    const ringOut = join(base, "ring.png");
+    const treeOut = join(base, "treemap.png");
+
+    const ring = (await runDiskView({
+      path: join(base, "view"),
+      depth: 3,
+      chart: "ring",
+      top_files: 5,
+      min_file_size_mb: 0,
+      output: ringOut,
+    })) as Record<string, any>;
+    expect(ring.ok).toBe(true);
+    expect(ring.chart).toBe("ring");
+    expect(ring.image_path).toBe(ringOut);
+    expect(existsSync(ringOut)).toBe(true);
+    expect(ring._mcp_image?.mimeType).toBe("image/png");
+    const ringBuf = Buffer.from(ring._mcp_image.data, "base64");
+    expect(ringBuf.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+
+    const treemap = (await runDiskView({
+      path: join(base, "view"),
+      depth: 3,
+      chart: "treemap",
+      output: treeOut,
+    })) as Record<string, any>;
+    expect(treemap.ok).toBe(true);
+    expect(treemap.chart).toBe("treemap");
+    expect(existsSync(treeOut)).toBe(true);
+    const treeBuf = Buffer.from(treemap._mcp_image.data, "base64");
+    expect(treeBuf.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   }, 120_000);
 });

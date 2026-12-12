@@ -79,7 +79,8 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "memory": "Memoria técnica persistente ISyMem × ISyMCP (L0→L3) con doble espacio (compartido por proyecto + personal por agente), permisos revocables en vivo, auditoría y cero autoridad de ejecución.",
   "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva.",
   "ask": "Buzón de preguntas asíncronas de agentes locales (isymcp ask --async): responder con el token de un solo uso del mensaje y despertar al agente.",
-  "compose": "Orquestación fail-closed de especificaciones Compose versionadas en ISyMem (compose.save, compose.dispatch, compose.list, compose.complete) con aprobación local del operador y reconciliación con evidencia."
+  "compose": "Orquestación fail-closed de especificaciones Compose versionadas en ISyMem (compose.save, compose.dispatch, compose.list, compose.complete) con aprobación local del operador y reconciliación con evidencia.",
+  "disk": "Análisis visual y limpieza segura de espacio en disco estilo GNOME Baobab (motor paralelo Zig `baobab_zig_scan`): vista interactiva con gráfico PNG de anillos/árbol (`disk.view` / `baobab`), reportes (`disk.report`), manifiestos de limpieza (`disk.plan`) y ejecución dry-run/confirmada (`disk.apply`)."
 };
 
 /** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */
@@ -2177,6 +2178,123 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       const { composeComplete } = await import("../compose/service");
       const res = composeComplete(args as any);
       return { ok: res.ok !== false, result: res, error: res.ok === false ? String(res.error ?? "error") : undefined };
+    },
+  },
+  {
+    name: "disk.view",
+    family: "disk",
+    aliases: ["baobab", "baobab.view", "baobab.scan", "disk.baobab", "disk.chart", "disk.tree"],
+    describeAliases: ["disk"],
+    glossary: {
+      "description": "Vista de espacio en disco estilo GNOME Baobab con motor paralelo Zig (`baobab_zig_scan`): devuelve árbol jerárquico con %, elementos, fecha de modificación y clasificación, top archivos más grandes, resumen ASCII y gráfico visual PNG (anillos/sunburst o árbol/treemap) en MCP. Solo lectura.",
+      "parameters": {
+        "path": "string (opcional, por defecto $HOME; ej. '~/Development')",
+        "depth": "number 1..5 (opcional, por defecto 3)",
+        "chart": "enum opcional: 'ring' (anillos/sunburst, por defecto) | 'treemap' (árbol) | 'none'",
+        "max_children": "number 1..100 (opcional, por defecto 20)",
+        "min_size_mb": "number (opcional, por defecto 0)",
+        "min_percent": "number 0..100 (opcional, por defecto 0)",
+        "top_files": "number 0..100 (opcional, por defecto 10)",
+        "min_file_size_mb": "number (opcional, por defecto 10)",
+        "include_image": "boolean (opcional, por defecto true)",
+        "output": "string (opcional: ruta del PNG a guardar)"
+      },
+      "example": {
+        "action": "disk.view",
+        "arguments": { "path": "~/Development", "depth": 3, "chart": "ring", "top_files": 10 }
+      }
+    },
+    handler: async (args) => {
+      try {
+        const { runDiskView } = await import("../disk/service");
+        const res = await runDiskView(args as any);
+        return { ok: true, result: res };
+      } catch (error) {
+        return { ok: false, result: null, error: (error as Error).message };
+      }
+    },
+  },
+  {
+    name: "disk.report",
+    family: "disk",
+    aliases: ["baobab.report", "disk.usage", "disk.space"],
+    glossary: {
+      "description": "Informe plano de solo lectura de directorios que más espacio ocupan (acelerado con `baobab_zig_scan`, respaldo `du`) con uso total del filesystem, %, elementos y riesgo de limpieza.",
+      "parameters": {
+        "path": "string (opcional, por defecto $HOME)",
+        "depth": "number 1..4 (opcional, por defecto 1)",
+        "min_size_mb": "number (opcional, por defecto 1)",
+        "top": "number 1..200 (opcional, por defecto 30)",
+        "largest_files": "number 0..100 (opcional, por defecto 0)",
+        "min_file_size_mb": "number (opcional, por defecto 100)"
+      },
+      "example": {
+        "action": "disk.report",
+        "arguments": { "path": "~/Development", "depth": 1, "top": 20 }
+      }
+    },
+    handler: async (args) => {
+      try {
+        const { runDiskReport } = await import("../disk/service");
+        const res = await runDiskReport(args as any);
+        return { ok: true, result: res };
+      } catch (error) {
+        return { ok: false, result: null, error: (error as Error).message };
+      }
+    },
+  },
+  {
+    name: "disk.plan",
+    family: "disk",
+    aliases: ["disk.cleanup_plan"],
+    glossary: {
+      "description": "Prepara un manifiesto de limpieza de solo lectura (safe/standard/aggressive) con riesgo y comando de reconstrucción, persistido bajo un plan_id verificable. Nunca propone .git, toolchains ni archivos versionados.",
+      "parameters": {
+        "path": "string (opcional, por defecto $HOME)",
+        "depth": "number 1..6 (opcional, por defecto 2)",
+        "profile": "enum opcional: 'safe' | 'standard' | 'aggressive' (por defecto 'standard')",
+        "min_size_mb": "number (opcional, por defecto 10)",
+        "max_items": "number 1..100 (opcional, por defecto 25)"
+      },
+      "example": {
+        "action": "disk.plan",
+        "arguments": { "path": "~/Development", "depth": 3, "profile": "safe" }
+      }
+    },
+    handler: async (args) => {
+      try {
+        const { runDiskPlan } = await import("../disk/service");
+        const res = await runDiskPlan(args as any);
+        return { ok: true, result: res };
+      } catch (error) {
+        return { ok: false, result: null, error: (error as Error).message };
+      }
+    },
+  },
+  {
+    name: "disk.apply",
+    family: "disk",
+    aliases: ["disk.cleanup_apply"],
+    glossary: {
+      "description": "Ejecuta un plan de limpieza persistido de `disk.plan`. DRY-RUN por defecto (sin `confirm: true` solo muestra qué borraría). Exige plan_id y allowlist de raíces.",
+      "parameters": {
+        "plan_id": "string SHA-256 hex devuelto por disk.plan",
+        "paths": "string[] opcional (subconjunto exacto del plan)",
+        "confirm": "boolean opcional (false = dry-run por defecto; true = borrar)"
+      },
+      "example": {
+        "action": "disk.apply",
+        "arguments": { "plan_id": "<sha256>", "confirm": false }
+      }
+    },
+    handler: async (args) => {
+      try {
+        const { runDiskApply } = await import("../disk/service");
+        const res = runDiskApply(args as any);
+        return { ok: res.ok !== false, result: res, error: res.ok === false ? String((res as any).error ?? "error") : undefined };
+      } catch (error) {
+        return { ok: false, result: null, error: (error as Error).message };
+      }
     },
   },
 ];

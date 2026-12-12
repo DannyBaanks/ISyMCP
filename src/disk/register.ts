@@ -1,6 +1,9 @@
 // src/disk/register.ts — Tools MCP de `isymcp-disk`.
 //
 // Contrato:
+//   disk_view    read-only: vista completa estilo GNOME Baobab (motor paralelo Zig
+//                `baobab_zig_scan` + árbol jerárquico con %, elementos y mtime +
+//                gráfico visual PNG de anillos/árbol devuelto como imagen MCP).
 //   disk_report  read-only: qué ocupa cuánto (directorios y, opcional, archivos).
 //   disk_plan    read-only: manifiesto de limpieza con riesgo + comando de
 //                reconstrucción, persistido bajo un plan_id verificable.
@@ -8,14 +11,11 @@
 //                defecto, allowlist de raíces y recibo JSON.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
-import { applyPlan } from "./apply";
-import { buildPlan, loadPlan, savePlan, type Profile } from "./plan";
 import { allowedRoots, classify, isProposable } from "./policy";
-import { filesystemUsage, largestFiles, scanTree } from "./scan";
+import { humanBytes } from "./scan";
+import { runDiskApply, runDiskPlan, runDiskReport, runDiskView } from "./service";
 
-const MB = 1024 * 1024;
+export { humanBytes };
 
 function okJson(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
@@ -28,33 +28,61 @@ function errJson(message: string, code = "DISK_ERROR") {
   };
 }
 
-export function humanBytes(bytes: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = bytes;
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index += 1;
-  }
-  return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-}
-
-function resolveTarget(path?: string): string {
-  const raw = (path ?? "").trim() || homedir();
-  if (raw.startsWith("~")) return resolve(homedir(), raw.slice(1).replace(/^\/+/, ""));
-  return resolve(raw);
-}
-
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
 export function registerDiskTools(server: McpServer): void {
   server.registerTool(
+    "disk_view",
+    {
+      description:
+        "Vista interactiva de espacio en disco estilo GNOME Baobab impulsada por el escáner paralelo Zig (`baobab_zig_scan`). " +
+        "Devuelve en una sola pasada el árbol jerárquico ordenado por tamaño (con %, elementos, fecha de modificación y clasificación " +
+        "cache/build/vcs/keep), los archivos individuales más grandes, un resumen ASCII Y un gráfico visual PNG estilo Baobab " +
+        "(gráfico de anillos / sunburst o gráfico de árbol / treemap) como imagen MCP para inspección visual directa. Solo lectura.",
+      inputSchema: {
+        path: z.string().optional().describe("Ruta a inspeccionar (por defecto $HOME). Acepta ~/..."),
+        depth: z.number().int().min(1).max(5).optional().describe("Profundidad del árbol y anillos (1-5, por defecto 3)"),
+        chart: z
+          .enum(["ring", "treemap", "none"])
+          .optional()
+          .describe("Tipo de gráfico visual PNG: 'ring' (gráfico de anillos/sunburst, por defecto), 'treemap' (gráfico de árbol), o 'none' (solo datos/ASCII)"),
+        max_children: z.number().int().min(1).max(100).optional().describe("Máximo de hijos por nivel del árbol (por defecto 20)"),
+        min_size_mb: z.number().nonnegative().optional().describe("Oculta nodos menores a este tamaño en MiB (por defecto 0)"),
+        min_percent: z.number().min(0).max(100).optional().describe("Oculta nodos por debajo de este % de su padre (por defecto 0)"),
+        top_files: z.number().int().min(0).max(100).optional().describe("Cantidad de archivos individuales más grandes a incluir en la misma pasada (por defecto 10)"),
+        min_file_size_mb: z.number().nonnegative().optional().describe("Tamaño mínimo de archivo para top_files en MiB (por defecto 10)"),
+        include_image: z.boolean().optional().describe("Incluir el bloque visual MCP image/png (por defecto true cuando chart != 'none')"),
+        compact: z.boolean().optional().describe("Compacta el JSON del árbol a 2 niveles para respuestas ágiles en LLM (por defecto true; el PNG siempre usa depth completo)"),
+        output: z.string().optional().describe("Ruta opcional donde guardar el PNG generado"),
+        timeout_ms: z.number().int().min(1000).max(600_000).optional().describe("Presupuesto de tiempo en ms (por defecto 180000)"),
+      },
+      annotations: readOnly,
+    },
+    async (args) => {
+      try {
+        const res = await runDiskView(args);
+        const { _mcp_image, ...meta } = res as Record<string, unknown> & {
+          _mcp_image?: { data: string; mimeType: string };
+        };
+        return {
+          content: [
+            { type: "text" as const, text: JSON.stringify(meta, null, 2) },
+            ...(_mcp_image ? [{ type: "image" as const, data: _mcp_image.data, mimeType: _mcp_image.mimeType }] : []),
+          ],
+        };
+      } catch (error) {
+        return errJson((error as Error).message);
+      }
+    },
+  );
+
+  server.registerTool(
     "disk_report",
     {
       description:
-        "Informe de solo lectura de qué ocupa espacio en disco. Devuelve uso del sistema de archivos (total/libre/usado) y los " +
-        "directorios más grandes bajo `path` con categoría y riesgo (cache/build/vcs/...). `largest_files` añade los archivos más " +
-        "grandes (más lento: usa `find`). No borra nada; usa disk_plan para preparar limpieza.",
+        "Informe de solo lectura de qué ocupa espacio en disco (acelerado con `baobab_zig_scan` y respaldo `du`). Devuelve uso del sistema " +
+        "de archivos (total/libre/usado) y los directorios más grandes bajo `path` con %, elementos, categoría y riesgo (cache/build/vcs/...). " +
+        "`largest_files` añade los archivos más grandes en la misma pasada. No borra nada; usa disk_view para vista visual estilo Baobab o disk_plan para preparar limpieza.",
       inputSchema: {
         path: z.string().optional().describe("Ruta a inspeccionar (por defecto $HOME). Acepta ~/..."),
         depth: z.number().int().min(1).max(4).optional().describe("Profundidad de agregación por directorio (1-4, por defecto 1)"),
@@ -62,50 +90,13 @@ export function registerDiskTools(server: McpServer): void {
         top: z.number().int().min(1).max(200).optional().describe("Máximo de entradas por directorio (por defecto 30)"),
         largest_files: z.number().int().min(0).max(100).optional().describe("Cantidad de archivos más grandes a listar (0 = no listar)"),
         min_file_size_mb: z.number().nonnegative().optional().describe("Tamaño mínimo de archivo para el listado (por defecto 100 MiB)"),
-        timeout_ms: z.number().int().min(1000).max(600_000).optional().describe("Presupuesto de tiempo para du/find (por defecto 180000)"),
+        timeout_ms: z.number().int().min(1000).max(600_000).optional().describe("Presupuesto de tiempo para el escáner (por defecto 180000)"),
       },
       annotations: readOnly,
     },
     async (args) => {
       try {
-        const target = resolveTarget(args.path);
-        const depth = args.depth ?? 1;
-        const minSize = Math.floor((args.min_size_mb ?? 1) * MB);
-        const top = args.top ?? 30;
-        const timeout = args.timeout_ms ?? 180_000;
-        const scan = await scanTree(target, depth, timeout);
-        const entries = scan.entries
-          .filter((entry) => entry.bytes >= minSize)
-          .slice(0, top)
-          .map((entry) => ({
-            path: entry.path,
-            bytes: entry.bytes,
-            human: humanBytes(entry.bytes),
-            kind: entry.kind,
-            risk: entry.risk,
-            reason: entry.reason,
-            regenerate: entry.regenerate,
-          }));
-        const result: Record<string, unknown> = {
-          ok: true,
-          root: target,
-          filesystem: filesystemUsage(target),
-          scanned_bytes: scan.entries.reduce((sum, entry) => sum + entry.bytes, 0),
-          scan_truncated: scan.truncated,
-          scan_duration_ms: scan.duration_ms,
-          entries,
-        };
-        if (scan.truncated) {
-          result.note =
-            "Resultado PARCIAL: du no terminó dentro de timeout_ms (I/O ocupada o árbol enorme). " +
-            "Sube timeout_ms o repite con un subdirectorio más específico; los tamaños mostrados son un mínimo, no el total.";
-        }
-        if (args.largest_files && args.largest_files > 0) {
-          const largest = await largestFiles(target, Math.floor((args.min_file_size_mb ?? 100) * MB), args.largest_files, timeout);
-          result.largest_files = largest.files.map((file) => ({ ...file, human: humanBytes(file.bytes), ...classify(file.path) }));
-          result.largest_files_truncated = largest.truncated;
-        }
-        return okJson(result);
+        return okJson(await runDiskReport(args));
       } catch (error) {
         return errJson((error as Error).message);
       }
@@ -126,39 +117,13 @@ export function registerDiskTools(server: McpServer): void {
         profile: z.enum(["safe", "standard", "aggressive"]).optional().describe("Perfil de riesgo (por defecto standard)"),
         min_size_mb: z.number().nonnegative().optional().describe("Ignora entradas menores a este tamaño en MiB (por defecto 10)"),
         max_items: z.number().int().min(1).max(100).optional().describe("Máximo de items en el plan (por defecto 25)"),
-        timeout_ms: z.number().int().min(1000).max(600_000).optional().describe("Presupuesto de tiempo para du (por defecto 180000)"),
+        timeout_ms: z.number().int().min(1000).max(600_000).optional().describe("Presupuesto de tiempo para el escáner (por defecto 180000)"),
       },
       annotations: readOnly,
     },
     async (args) => {
       try {
-        const target = resolveTarget(args.path);
-        const profile = (args.profile ?? "standard") as Profile;
-        const depth = args.depth ?? 2;
-        const scan = await scanTree(target, depth, args.timeout_ms ?? 180_000);
-        const plan = buildPlan(scan, {
-          profile,
-          minSize: Math.floor((args.min_size_mb ?? 10) * MB),
-          maxItems: args.max_items ?? 25,
-        });
-        const planFile = savePlan(plan);
-        return okJson({
-          ok: true,
-          plan_id: plan.plan_id,
-          plan_file: planFile,
-          root: plan.root,
-          profile: plan.profile,
-          filesystem: filesystemUsage(target),
-          total_reclaimable_bytes: plan.total_bytes,
-          total_reclaimable: humanBytes(plan.total_bytes),
-          by_risk: Object.fromEntries(
-            Object.entries(plan.by_risk).map(([risk, value]) => [risk, { ...value, human: humanBytes(value.bytes) }]),
-          ),
-          items: plan.items.map((item) => ({ ...item, human: humanBytes(item.bytes) })),
-          scan_truncated: plan.scan_truncated,
-          notes: plan.notes,
-          next: `Revisa los items y ejecuta disk_apply con plan_id="${plan.plan_id}" (dry_run por defecto; confirm=true para borrar).`,
-        });
+        return okJson(await runDiskPlan(args));
       } catch (error) {
         return errJson((error as Error).message);
       }
@@ -182,35 +147,11 @@ export function registerDiskTools(server: McpServer): void {
     },
     async (args) => {
       try {
-        const plan = loadPlan(args.plan_id);
-        if (!plan) return errJson("plan_id desconocido o expirado; vuelve a ejecutar disk_plan", "PLAN_NOT_FOUND");
-        if (args.paths?.length) {
-          const known = new Set(plan.items.map((item) => resolve(item.path)));
-          const unknown = args.paths.filter((path) => !known.has(resolve(path)));
-          if (unknown.length) {
-            return errJson(`rutas fuera del plan: ${unknown.join(", ")}`, "PATH_NOT_IN_PLAN");
-          }
+        const res = runDiskApply(args);
+        if (!res.ok && "error_code" in res) {
+          return errJson(String(res.error), String(res.error_code));
         }
-        const receipt = applyPlan(plan, { confirm: args.confirm === true, paths: args.paths });
-        return okJson({
-          ok: receipt.counts.error === undefined && receipt.counts.denied === undefined,
-          mode: receipt.mode,
-          plan_id: receipt.plan_id,
-          receipt_id: receipt.receipt_id,
-          receipt_path: receipt.receipt_path,
-          total_planned_bytes: receipt.total_planned_bytes,
-          total_freed_bytes: receipt.total_freed_bytes,
-          total_freed_human: humanBytes(receipt.total_freed_bytes),
-          counts: receipt.counts,
-          results: receipt.results.map((result) => ({
-            ...result,
-            human: humanBytes(result.planned_bytes),
-          })),
-          next:
-            receipt.mode === "dry_run"
-              ? "Esto fue un dry-run. Repite la llamada con confirm=true para borrar exactamente estos items."
-              : "Borrado aplicado; el recibo queda en receipt_path.",
-        });
+        return okJson(res);
       } catch (error) {
         return errJson((error as Error).message);
       }
