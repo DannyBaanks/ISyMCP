@@ -1291,6 +1291,43 @@ isymcp-hub connect  # o el MCP isymcp-hub ya conectado en la TUI
 # disk_plan    { "path": "/home/danny/.cache", "profile": "safe" }
 # disk_apply   { "plan_id": "<hash>", "confirm": true }
 ```
+
+## Consultar CLOUDEX_DESIGN
+
+Un agente puede pedir una dirección artística, comparar dos estructuras o revisar qué demuestra una captura desde el servidor MCP `isymcp-design`. El servidor ofrece `cloudex_design` y también atiende los flujos existentes de `claude_design`.
+
+**Desde el hub.** Consulta `hub_discover(server="isymcp-design")`. Si su catálogo anuncia `cloudex_design`, abre el contrato con `hub_describe(server="isymcp-design", tool="cloudex_design")`. Envía el siguiente objeto a `hub_execute` para preparar la navegación de un catálogo de campo.
+
+```json
+{
+  "server": "isymcp-design",
+  "tool": "cloudex_design",
+  "arguments": {
+    "action": "guide",
+    "context": {
+      "platform": "tui",
+      "product": "catálogo de muestras",
+      "task": "Localizar una muestra por teclado en una terminal estrecha",
+      "accessibility": "La señal de error debe distinguirse en monocromo"
+    }
+  }
+}
+```
+
+**Desde un cliente MCP independiente.** Usa el transporte stdio con el ejecutable `bun` y el argumento absoluto `/ruta/a/ISyMCP/src/mcp/design.ts`. El operador selecciona la raíz del checkout de ISyCo mediante `ISYMCP_CLOUDEX_ROOT` (por defecto `~/Development/ISyCo`). Se necesitan Python 3 en el PATH del servidor, la instalación de Bun de este proyecto y el motor `docs/design/cloudex/query.py` dentro de esa raíz. La variable independiente `ISYMCP_DESIGN_PLAYBOOK` selecciona el Markdown de Teacher Claude. Ejecutar el servidor por stdio permite probar la versión local mientras el hub compartido sigue atendiendo su catálogo cargado.
+
+```bash
+# Desde la raíz de ISyMCP, con el checkout de ISyCo instalado
+bun install --frozen-lockfile
+bun test tests/cloudex-design.test.ts tests/design.test.ts
+```
+
+**Interpretar la respuesta.** El resultado de `tools/call` incluye `structuredContent` y la misma carga JSON en el bloque de texto. Comprueba `schema_version`, `authority` y el resultado de cada eje antes de adoptar una propuesta. `CONTEXT_ONLY` limita la respuesta a conocimiento y `NOT_DEMONSTRATED` identifica las afirmaciones que carecen de evidencia suficiente. Las operaciones `audit` y `verify` aceptan identificadores de evidencia publicada. El laboratorio local de ISyCo prepara las capturas por separado. Elige `compare` para contrastar de dos a cuatro alternativas por composición, navegación, jerarquía e interacción. Un cliente stdio puede listar los recursos MCP y usar `resources/read` con `cloudex://contracts/request-v1` y `cloudex://contracts/response-v1` para recuperar los dos JSON Schema completos, incluidas las condiciones de cada acción.
+
+**Memoria y registro.** Los enlaces de recuperación progresiva se consultan en las herramientas de ISyMem, bajo su política vigente. En `mcp-trace.log`, los eventos `call` y `tool.result` de una invocación admitida por el esquema comparten `call_id`. Se registra el nombre de la acción y su éxito técnico. La rúbrica del resultado expresa por separado la evaluación de diseño.
+
+Si el catálogo compartido sólo muestra `claude_design`, el plan de despliegue del operador debe incorporar la nueva versión. Un error de lectura al llamar por stdio se diagnostica comprobando el ejecutable Python, la variable de raíz y la presencia del motor.
+
 # Modo administrador para GPT
 
 ```bash
