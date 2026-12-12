@@ -70,3 +70,13 @@ isymcp duet stop     # revoca y para todo (la próxima URL será otra)
 ```
 
 Si el túnel ya está vivo se reutiliza, así que la URL del conector de claude.ai no cambia.
+
+## Red de los agentes: solo GitHub
+
+Por defecto `codex exec -s workspace-write` no tiene red, así que un agente no puede hacer
+`git push` ni abrir PRs. Con el perfil `codex-duet.config.toml` instalado en
+`~/.codex/duet.config.toml`, el servidor lanza `codex exec -p duet` y el sandbox solo puede
+salir a `github.com` y `api.github.com` a través del proxy de Codex. Cualquier otro dominio
+responde "not on the allowlist" y las conexiones directas (sin proxy) fallan con
+`Network is unreachable`. Las credenciales son las de `gh` del operador: lo que el agente publique
+queda en esa cuenta de GitHub.
