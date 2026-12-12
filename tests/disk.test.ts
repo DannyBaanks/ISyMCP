@@ -1,11 +1,14 @@
 import { expect, test, describe, afterAll } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, linkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { classify, inheritFromRoot, isDeletableTarget, isAllowedPath } from "../src/disk/policy";
 import { buildPlan, planId, type PlanItem } from "../src/disk/plan";
 import { applyPlan } from "../src/disk/apply";
-import { scanTree, type Entry, type ScanResult } from "../src/disk/scan";
+import { scanTree, scanBaobabTree, findBaobabScanner, type Entry, type ScanResult } from "../src/disk/scan";
+import { runDiskView } from "../src/disk/service";
+import { runDiskDuplicates } from "../src/disk/duplicates";
+import { loadPlan } from "../src/disk/plan";
 
 function asScan(root: string, items: PlanItem[]): ScanResult {
   return {
@@ -218,7 +221,7 @@ describe("apply", () => {
 });
 
 describe("scan", () => {
-  test("finds directory sizes with du and sorts descending", async () => {
+  test("finds directory sizes and sorts descending", async () => {
     const big = fixture("scan/big", 2 * 1024 * 1024);
     fixture("scan/small", 1024);
     const scan = await scanTree(join(base, "scan"), 1, 30_000);
@@ -227,5 +230,168 @@ describe("scan", () => {
     expect(first.path).toBe(big);
     expect(first.bytes).toBeGreaterThanOrEqual(2 * 1024 * 1024);
     expect(scan.entries[0]!.bytes).toBeGreaterThanOrEqual(scan.entries[1]!.bytes);
+  }, 120_000);
+
+  test("scanBaobabTree returns hierarchical tree, elements, percent, ascii_tree, and largest_files", async () => {
+    fixture("baobab/alpha/nested", 512 * 1024);
+    fixture("baobab/beta", 128 * 1024);
+    const hasZig = Boolean(findBaobabScanner());
+    const res = await scanBaobabTree(join(base, "baobab"), { depth: 3, maxChildren: 10, topFiles: 5, minFileBytes: 1024 });
+    expect(res.engine).toBe(hasZig ? "baobab_zig" : "du");
+    expect(res.tree.children.length).toBeGreaterThanOrEqual(2);
+    expect(res.tree.children[0]!.name).toBe("alpha");
+    expect(res.tree.children[0]!.percent).toBeGreaterThan(50);
+    expect(res.tree.children[0]!.children[0]!.name).toBe("nested");
+    expect(res.largest_files.length).toBeGreaterThanOrEqual(2);
+    expect(res.largest_files[0]!.bytes).toBeGreaterThanOrEqual(512 * 1024);
+    expect(res.ascii_tree).toContain("alpha/");
+    if (hasZig) {
+      expect(res.tree.elements).toBeGreaterThanOrEqual(5);
+      expect(res.tree.mtime).toBeGreaterThan(0);
+    }
+  }, 120_000);
+
+  test("scanBaobabTree supports explicit du fallback", async () => {
+    fixture("baobab_du/one", 64 * 1024);
+    const res = await scanBaobabTree(join(base, "baobab_du"), { depth: 2, engine: "du" });
+    expect(res.engine).toBe("du");
+    expect(res.tree.children[0]!.name).toBe("one");
+  }, 60_000);
+
+  test("runDiskView returns structured tree and ascii_tree in chart=none mode on all platforms", async () => {
+    fixture("view_none/heavy/cache", 256 * 1024);
+    fixture("view_none/medium", 64 * 1024);
+    const res = (await runDiskView({
+      path: join(base, "view_none"),
+      depth: 3,
+      chart: "none",
+      top_files: 5,
+      min_file_size_mb: 0,
+    })) as Record<string, any>;
+    expect(res.ok).toBe(true);
+    expect(res.chart).toBe("none");
+    expect(res.ascii_tree).toContain("heavy/");
+    expect(res.tree.children[0].name).toBe("heavy");
+    expect(res._mcp_image).toBeUndefined();
+  }, 120_000);
+
+  const hasPycairo = (() => {
+    const py = process.platform === "win32" ? "python" : "python3";
+    const probe = Bun.spawnSync([py, "-c", "import cairo"], { stdout: "pipe", stderr: "pipe" });
+    return probe.exitCode === 0;
+  })();
+
+  test.skipIf(!hasPycairo)("runDiskView renders valid Baobab ring and treemap PNGs with _mcp_image", async () => {
+    fixture("view/heavy/cache", 256 * 1024);
+    fixture("view/medium", 64 * 1024);
+    const ringOut = join(base, "ring.png");
+    const treeOut = join(base, "treemap.png");
+
+    const ring = (await runDiskView({
+      path: join(base, "view"),
+      depth: 3,
+      chart: "ring",
+      top_files: 5,
+      min_file_size_mb: 0,
+      output: ringOut,
+    })) as Record<string, any>;
+    expect(ring.ok).toBe(true);
+    expect(ring.chart).toBe("ring");
+    expect(ring.image_path).toBe(ringOut);
+    expect(existsSync(ringOut)).toBe(true);
+    expect(ring._mcp_image?.mimeType).toBe("image/png");
+    const ringBuf = Buffer.from(ring._mcp_image.data, "base64");
+    expect(ringBuf.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+
+    const treemap = (await runDiskView({
+      path: join(base, "view"),
+      depth: 3,
+      chart: "treemap",
+      output: treeOut,
+    })) as Record<string, any>;
+    expect(treemap.ok).toBe(true);
+    expect(treemap.chart).toBe("treemap");
+    expect(existsSync(treeOut)).toBe(true);
+    const treeBuf = Buffer.from(treemap._mcp_image.data, "base64");
+    expect(treeBuf.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  }, 120_000);
+});
+
+describe("duplicates", () => {
+  test("detects exact duplicates, prefers keeping git-tracked copy, ignores hardlinks and different-content same-size files", async () => {
+    const repo = join(base, "dup_repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "backups"), { recursive: true });
+
+    const payloadA = Buffer.alloc(32 * 1024);
+    for (let i = 0; i < payloadA.length; i += 1) payloadA[i] = (i * 17 + 3) & 0xff;
+    const payloadDiffMid = Buffer.from(payloadA);
+    payloadDiffMid[16 * 1024] ^= 0xff;
+
+    const trackedPath = join(repo, "src", "asset.bin");
+    const untrackedCopy = join(repo, "backups", "asset_copy.bin");
+    const diffSameSize = join(repo, "backups", "asset_diff.bin");
+    const hardlinkPath = join(repo, "src", "asset_link.bin");
+
+    writeFileSync(trackedPath, payloadA);
+    writeFileSync(untrackedCopy, payloadA);
+    writeFileSync(diffSameSize, payloadDiffMid);
+    linkSync(trackedPath, hardlinkPath);
+
+    Bun.spawnSync(["git", "init", "-q", repo], { stdout: "pipe", stderr: "pipe" });
+    Bun.spawnSync(["git", "-C", repo, "add", "src/asset.bin"], { stdout: "pipe", stderr: "pipe" });
+    Bun.spawnSync(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const prevRoots = process.env.ISYMCP_DISK_ROOTS;
+    const prevHome = process.env.CODEX_WEB_HTTP_HOME;
+    process.env.ISYMCP_DISK_ROOTS = base;
+    process.env.CODEX_WEB_HTTP_HOME = join(base, "state");
+    try {
+      const res = await runDiskDuplicates({
+        path: repo,
+        min_size_mb: 0.01,
+        max_groups: 10,
+        only_untracked: true,
+        create_plan: true,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.groups).toHaveLength(1);
+      const group = res.groups[0]!;
+      expect(group.count).toBe(2); // hardlink excluded, diffSameSize excluded
+      expect(group.bytes).toBe(32 * 1024);
+      expect(group.wasted_bytes).toBe(32 * 1024);
+      expect(group.suggested_keep).toBe(trackedPath);
+
+      const keepCopy = group.copies.find((c) => c.path === trackedPath)!;
+      const delCopy = group.copies.find((c) => c.path === untrackedCopy)!;
+      expect(keepCopy.action).toBe("keep");
+      expect(keepCopy.git_status).toBe("tracked_clean");
+      expect(delCopy.action).toBe("remove");
+      expect(delCopy.safe_to_delete).toBe(true);
+      expect(delCopy.git_status).toBe("untracked");
+      expect(res.ascii_summary).toContain("SIN COMMIT");
+
+      expect(res.plan?.plan_id).toMatch(/^[a-f0-9]{64}$/);
+      const loaded = loadPlan(res.plan!.plan_id, { CODEX_WEB_HTTP_HOME: join(base, "state") });
+      expect(loaded?.items.map((i) => i.path)).toEqual([untrackedCopy]);
+
+      // Verify JS fallback matches the same duplicate group
+      const fallback = await runDiskDuplicates({
+        path: repo,
+        min_size_mb: 0.01,
+        engine: "du",
+      });
+      expect(fallback.engine).toBe("du");
+      expect(fallback.groups).toHaveLength(1);
+      expect(fallback.groups[0]!.suggested_keep).toBe(trackedPath);
+    } finally {
+      if (prevRoots === undefined) delete process.env.ISYMCP_DISK_ROOTS;
+      else process.env.ISYMCP_DISK_ROOTS = prevRoots;
+      if (prevHome === undefined) delete process.env.CODEX_WEB_HTTP_HOME;
+      else process.env.CODEX_WEB_HTTP_HOME = prevHome;
+    }
   }, 120_000);
 });
