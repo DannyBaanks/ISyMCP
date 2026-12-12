@@ -14,7 +14,7 @@ import {
   isWithin,
   parseIndexed,
 } from "../src/memory/destination";
-import { memoryAdd, memoryRecall, resolveIsymemBin } from "../src/memory/service";
+import { memoryAdd, memoryRecall, resolveIsymemBin, showsExactSlug } from "../src/memory/service";
 
 const hasIsymem = (() => {
   try {
@@ -43,6 +43,14 @@ function isolatedEnv(root: string): Record<string, string | undefined> {
   };
 }
 
+// Base persistente (fuera de tmp) para casos que deben clasificarse como persistentes. En el runner de
+// Windows ~/.cache no existe: crearlo antes evita ENOENT en mkdtemp.
+function persistentTmp(prefix: string): string {
+  const parent = join(homedir(), ".cache");
+  mkdirSync(parent, { recursive: true });
+  return mkdtempSync(join(parent, prefix));
+}
+
 // ─── Unitarios del módulo puro ───────────────────────────────────────────────
 describe("destination.ts (puro)", () => {
   it("isWithin compara por componentes, no por prefijo de texto", () => {
@@ -59,12 +67,12 @@ describe("destination.ts (puro)", () => {
   });
 
   it("classifyDestination: banco compartido por symlink se reconoce como shared (canónico)", () => {
-    const base = mkdtempSync(join(homedir(), ".cache", "isymcp-dest-unit-"));
+    const base = persistentTmp("isymcp-dest-unit-");
     try {
       const shared = join(base, "shared");
       mkdirSync(shared);
       const alias = join(base, "alias");
-      symlinkSync(shared, alias);
+      symlinkSync(shared, alias, "junction"); // junction: dir link sin privilegios en Windows; en POSIX se ignora
       const r = classifyDestination({ space: "agent", logicalBank: "agent:x", bankDir: alias, sharedDir: shared, env: {} });
       expect(r.visibility).toBe("shared");
       expect(r.discoverable_by_others).toBe(true);
@@ -81,7 +89,7 @@ describe("destination.ts (puro)", () => {
   });
 
   it("privado persistente: visibilidad privada y persistencia persistente son ejes independientes", () => {
-    const base = mkdtempSync(join(homedir(), ".cache", "isymcp-dest-unit-"));
+    const base = persistentTmp("isymcp-dest-unit-");
     try {
       const r = classifyDestination({ space: "agent", logicalBank: "agent:chatgpt", bankDir: base, sharedDir: null, env: {} });
       expect(r).toMatchObject({ visibility: "agent_private", persistence: "persistent", discoverable_by_others: false });
@@ -106,6 +114,12 @@ describe("destination.ts (puro)", () => {
     expect(destinationWarnings({ receipt: priv, implicitSpace: true, projectNote: false })).toEqual([]);
     const shared = { ...priv, logical_bank: "shared", visibility: "shared", discoverable_by_others: true } as const;
     expect(destinationWarnings({ receipt: shared, implicitSpace: true, projectNote: true })).toEqual([]);
+  });
+
+  it("showsExactSlug: solo el archivo exacto cuenta como existente, no un prefijo resuelto por show", () => {
+    expect(showsExactSlug("# File: /b/hub-intent-gus.md\n# type=project", "hub-intent")).toBe(false);
+    expect(showsExactSlug("# File: /b/hub-intent-gus.md\n# type=project", "hub-intent-gus")).toBe(true);
+    expect(showsExactSlug("Memory 'x' not found", "x")).toBe(false);
   });
 
   it("parseIndexed lee el recibo del CLI; ausente en CLIs anteriores", () => {
@@ -255,6 +269,15 @@ describe.skipIf(!hasIsymem)("memory_add destino × ISyMem", () => {
     expect(String(other.error)).toContain("CONFLICTO");
     const raw = readFileSync(join(tmp, "proj", "docs", "agent", "memory", "idem-2.md"), "utf8");
     expect(raw).not.toContain("Texto completamente distinto.");
+  });
+
+  it("slug nuevo que es prefijo de uno existente: se escribe, sin CONFLICTO ni falso idempotente", () => {
+    const largo = memoryAdd(intentGus({ space: "shared", destination: "shared", slug: "prefijo-largo" }), { env });
+    expect(largo.ok).toBe(true);
+    const corto = memoryAdd(intentGus({ space: "shared", destination: "shared", slug: "prefijo" }), { env });
+    expect(corto.ok).toBe(true);
+    expect(corto.idempotent).toBeUndefined();
+    expect(existsSync(join(tmp, "proj", "docs", "agent", "memory", "prefijo.md"))).toBe(true);
   });
 
   it("canonicalPath no lanza con rutas inexistentes", () => {
