@@ -1,0 +1,739 @@
+{
+  "server": "iphone",
+  "version": "3.10.0",
+  "instructions": "Controls a real iPhone (or iPad) connected over USB. Coordinates are in points (pt), the same as the pixels of an iphone_screenshot image. Before acting, look at the screen with iphone_screenshot or iphone_list_elements; prefer iphone_tap_element whenever the target has text. Games, maps and similar screens have no element tree: work from screenshots and coordinates, and zoom into small icons or text with an iphone_screenshot region. If a passcode is configured, screenshots, reading elements and the action tools unlock the phone first (iphone_status, listing apps or devices, switching devices and the developer tools don't, nor does pressing lock). Check the result with a screenshot after each action. Ask the user before anything that pays, deletes, sends a message, or changes account or privacy settings. Save time: action tools accept then=elements or then=screenshot to return the screen once it has settled, without a separate call; send a few predictable steps in a row (keys, menu levels, forms) as one iphone_batch; wait for a page with iphone_wait_for instead of repeated screenshots. With several iPhones/iPads connected only one is controlled at a time: see them with iphone_list_devices, switch with iphone_select_device.",
+  "tools": [
+    {
+      "name": "iphone_status",
+      "description": "Show the state of the phone and the service: whether WDA (WebDriverAgent) is ready, whether the phone is locked and can be auto-unlocked, the bundle ID of the foreground app, the screen size (points) and the daemon state.\n\nWhen to use: to check that the phone is usable before starting; to investigate when actions fail or WDA or the lock screen seem to be in the way. If WDA is unavailable it says which features are affected (reading elements, tapping by text, launching apps). Read-only, doesn't change the phone.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Show status",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "iphone_screenshot",
+      "description": "Capture the current screen and return a JPEG image plus a line of explanation. The image is scaled to points, so its pixel coordinates can be used directly with iphone_tap and iphone_swipe.\n\nTo read small icons or text, pass x/y/width/height (points, all four together) to zoom into that region: it is cropped from the full-resolution capture, and small regions are enlarged further. The text gives the zoom factor; convert image coordinates back to screen points with x + pixel / factor.\n\nWhen to use: screens without an element tree (games, maps, images), or to check how something looks. To find out which buttons and texts are there, iphone_list_elements is faster and uses less context. To see the result of an action, prefer then=screenshot on the action tool. If WDA is unavailable it uses a CoreDevice screenshot instead (iOS 27+, marked “HID”). Read-only: doesn't change the screen, but unlocks the phone first if a passcode is configured.",
+      "inputSchema": {
+        "properties": {
+          "height": {
+            "description": "region height (points)",
+            "type": "number"
+          },
+          "width": {
+            "description": "region width (points)",
+            "type": "number"
+          },
+          "x": {
+            "description": "left edge x of the region (points)",
+            "type": "number"
+          },
+          "y": {
+            "description": "top edge y of the region (points)",
+            "type": "number"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Screenshot",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "iphone_list_elements",
+      "description": "List the UI elements on screen that carry text, one per line: type, label, name, value, center point and size (points).\n\nWhen to use: to find buttons, text fields and list items with their text and position; faster than a screenshot and uses less context. Then tap one by its text with iphone_tap_element. Games, maps and other screens without an element tree return nothing here; use iphone_screenshot.\n\nNote: visibility is judged by position, so elements hidden behind an alert can still be listed; check with a screenshot when in doubt. Needs WDA. Read-only: doesn't change the screen, but unlocks the phone first if a passcode is configured.",
+      "inputSchema": {
+        "properties": {
+          "filter": {
+            "default": "",
+            "description": "Only return elements whose type/label/name/value contains this text (case-insensitive), e.g. SearchField, Button, Login",
+            "type": "string"
+          },
+          "limit": {
+            "default": 150,
+            "description": "Maximum number of elements to list; the rest are only counted",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List UI elements",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "iphone_tap",
+      "description": "Tap a point on the screen (in points, the same as the pixels of a full-screen iphone_screenshot, origin at the top left).\n\nWhen to use: the target has no text (icon, image), is in a game or map, or can't be found with iphone_list_elements. For buttons and list items with text prefer iphone_tap_element, which keeps working when the layout changes. Use iphone_long_press to hold and iphone_swipe to scroll.\n\nBehavior: one finger down for about 0.05 s, then up; a single tap. It doesn't check what is at that point, so look at a screenshot first. If WDA is unavailable it uses CoreDevice HID instead (iOS 27+; the result says “via HID”).\n\nReturns: one line of result text, e.g. “Tapped (120,300)”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          },
+          "x": {
+            "description": "x (points)",
+            "type": "number"
+          },
+          "y": {
+            "description": "y (points)",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Tap point",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_tap_element",
+      "description": "Tap a UI element by its text: first an exact match of label or name with text, otherwise one that contains text. If its center is covered by a floating bar, the keyboard or similar, it taps an uncovered part; if it is completely covered, it doesn't tap.\n\nWhen to use: buttons, list items, tabs and other elements with text; prefer this over coordinates. If unsure how the text is written, use iphone_list_elements first. For icons without text, games and maps use iphone_tap.\n\nBehavior: when nothing matches, index is beyond the number of matches, or the element is completely covered, it doesn't tap and says why (not an error; inside iphone_batch it stops the batch). Needs WDA.\n\nReturns: one line of result text, e.g. “Tapped Button \"General\"”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "index": {
+            "default": 0,
+            "description": "which match to tap if there are several (from 0, same order as iphone_list_elements)",
+            "type": "integer"
+          },
+          "text": {
+            "description": "the element's text (label or name); exact match first, then substring",
+            "type": "string"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Tap by text",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_long_press",
+      "description": "Hold one finger still at a screen point (points) for seconds, then lift.\n\nWhen to use: actions that need a long press, such as home-screen quick actions, context menus on messages or images, or selecting text. For normal taps use iphone_tap or iphone_tap_element; to move the finger (scroll, drag a slider) use iphone_swipe.\n\nBehavior: a single press. Too short a press (under about 0.5 s) may count as a normal tap. Menus opened by a long press stay open, so look at the screen next (or pass then=screenshot). Needs WDA.\n\nReturns: one line of result text, e.g. “Long-pressed (200,400) for 1 s”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "seconds": {
+            "default": 1,
+            "description": "seconds to hold, default 1",
+            "type": "number"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          },
+          "x": {
+            "description": "x (points)",
+            "type": "number"
+          },
+          "y": {
+            "description": "y (points)",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Long press",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_swipe",
+      "description": "One finger down at (from_x, from_y), moving to (to_x, to_y) over seconds, then up (coordinates in points).\n\nWhen to use: scroll a list or page, page left or right, drag a slider. To see content further down, swipe up: from_y large, to_y small (e.g. y from 700 to 300); to see content to the right, swipe left: from_x large, to_x small. Use iphone_tap to tap and iphone_long_press to hold in place.\n\nBehavior: the smaller seconds, the faster the swipe; a fast swipe keeps scrolling with momentum. For precise moves (sliders) use about 1 second. It waits until the list stops scrolling (up to 2.5 s) before returning and says so if it is still moving. If WDA is unavailable it uses CoreDevice HID instead (iOS 27+).\n\nReturns: one line of result text, e.g. “Swiped (215,700) → (215,300)”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "from_x": {
+            "description": "start x (points)",
+            "type": "number"
+          },
+          "from_y": {
+            "description": "start y (points)",
+            "type": "number"
+          },
+          "seconds": {
+            "default": 0.3,
+            "description": "swipe duration (seconds), default 0.3; smaller is faster with more momentum",
+            "type": "number"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          },
+          "to_x": {
+            "description": "end x (points)",
+            "type": "number"
+          },
+          "to_y": {
+            "description": "end y (points)",
+            "type": "number"
+          }
+        },
+        "required": [
+          "from_x",
+          "from_y",
+          "to_x",
+          "to_y"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Swipe",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_type_text",
+      "description": "Type text into the focused text field (any language, including Chinese) at the cursor, without clearing what is already there. With submit=true it presses Return at the end.\n\nWhen to use: search boxes, forms, chat fields. Tap the field first so the keyboard comes up; with no keyboard on screen it fails and types nothing. Return may send a message or submit a form, so ask the user before sending.\n\nBehavior: it reads the field back afterwards; dropped trailing characters are typed again. If it still doesn't match, it reports an error and doesn't press Return. If WDA is unavailable it uses HID instead (iOS 27+): English letters and symbols of a US keyboard are typed as keys, anything else is pasted through the pasteboard, and the phone asks to “Allow Paste”: take a screenshot and tap it to let the text in (the pasteboard is put back after 45 s).\n\nReturns: one line of result text, e.g. “Typed 4 characters and pressed Return”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "submit": {
+            "default": false,
+            "description": "press Return afterwards (search, send, submit)",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "the text to type",
+            "type": "string"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Type text",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_press_button",
+      "description": "Press a hardware button: home (go to the home screen), volume_up, volume_down, lock (lock the screen).\n\nWhen to use: leave the current app with home (the app stays in the background; use iphone_terminate_app to quit it); change the volume; lock the phone. After locking, if a passcode is configured, the next action unlocks first.\n\nBehavior: while a system alert covers the screen home has no effect, so it isn't pressed and the result says to tap a button on the alert first. home waits until the home screen is really in front before returning.\n\nReturns: one line of result text, e.g. “Pressed home”. With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "button": {
+            "description": "home, volume_up, volume_down or lock",
+            "enum": [
+              "home",
+              "volume_up",
+              "volume_down",
+              "lock"
+            ],
+            "type": "string"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          }
+        },
+        "required": [
+          "button"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Press button",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_list_apps",
+      "description": "List installed apps, one per line: display name and bundle ID.\n\nWhen to use: when iphone_launch_app or iphone_terminate_app report “No app named …”, to look up the exact name or bundle ID. By default only user-installed apps; system apps such as Settings or Camera need include_system=true (takes a few seconds longer). Results are cached. Read-only.",
+      "inputSchema": {
+        "properties": {
+          "include_system": {
+            "default": false,
+            "description": "also list system apps",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List apps",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "iphone_launch_app",
+      "description": "Launch an app and bring it to the foreground. A display name is looked up among the installed apps; if not found it fails and suggests iphone_list_apps.\n\nWhen to use: to open an app. To go straight to a web page or a screen inside an app, use iphone_open_url. To start from the app's first screen (instead of where it was), quit it with iphone_terminate_app first.\n\nBehavior: an app already running in the background is only brought back to the front, on the screen it was on; otherwise it cold-starts. It returns once the app is really in front (up to about 8 s); if a system alert (such as a permission prompt) blocks it or it starts slowly, the result says so. Needs WDA.\n\nReturns: one line of result text, e.g. “Launched com.apple.Preferences”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "app": {
+            "description": "Bundle ID (e.g. com.apple.Preferences) or display name (e.g. “Settings”)",
+            "type": "string"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Launch app",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_terminate_app",
+      "description": "Force-quit an app, like swiping it away in the app switcher. A display name is looked up among the installed apps; if not found it fails.\n\nWhen to use: the app is stuck or in a wrong state, or the next iphone_launch_app should cold-start it on its first screen. To just leave the app, press home with iphone_press_button; the app stays in the background.\n\nBehavior: unsaved input and anything playing is lost. No error if the app wasn't running. Quitting the foreground app returns to the home screen. Needs WDA.\n\nReturns: one line of result text, e.g. “Terminated com.apple.Preferences”. With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "app": {
+            "description": "Bundle ID (e.g. com.apple.Preferences) or display name (e.g. “Settings”)",
+            "type": "string"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Quit app",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_open_url",
+      "description": "Open a web address or URL scheme the way the system does: http/https pages open in the default browser, URL schemes open their app.\n\nWhen to use: to go straight to a web page or a screen inside an app, faster than launching the app and tapping through. To just open an app use iphone_launch_app.\n\nBehavior: for some URL schemes the system first asks whether to open them; check with then=screenshot. Needs WDA.\n\nReturns: one line of result text, e.g. “Opened https://example.com”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          },
+          "url": {
+            "description": "full address (including https://) or URL scheme",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Open URL",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "iphone_wait_for",
+      "description": "Wait until a UI element containing some text appears (a page finished loading, search results arrived, an alert appeared); returns the element and the time taken as soon as it appears, or an error on timeout.\n\nWhen to use: after an action, to wait for loading instead of polling with screenshots; it checks every 0.3 s and uses no context meanwhile. Text inside input fields doesn't count (a search term just typed isn't taken for a result). Needs WDA. Read-only: doesn't change the screen, but unlocks the phone first if a passcode is configured.",
+      "inputSchema": {
+        "properties": {
+          "text": {
+            "description": "the text to wait for; it counts as appeared when an element's label/name/value contains it",
+            "type": "string"
+          },
+          "timeout": {
+            "default": 5,
+            "description": "maximum seconds to wait (up to 30)",
+            "type": "number"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Wait for text",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "iphone_list_devices",
+      "description": "List all iPhones/iPads connected over USB, one per line: device name, model, iOS version, UDID; marks the one being controlled and whether it has an auto-unlock passcode.\n\nWhen to use: with several devices connected, to check which one actions go to, or to look up names and UDIDs before switching. Only one device is controlled at a time; all other tools act on it. Read-only.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List devices",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "iphone_select_device",
+      "description": "Control another device from now on: all tools act on it, and the daemon remembers it across restarts. device is a UDID or device name (part of the name works if only one device matches); auto clears the selection and goes back to automatic (switches only when the controlled device disconnects).\n\nWhen to use: with several devices connected, when the one to operate isn't the one being controlled. Look at them with iphone_list_devices first.\n\nBehavior: after switching, WDA has to start on the new device (10-60 s); until then reading the screen, tapping by text etc. don't work, so check readiness with iphone_status. If WDA was never installed on that device it won't start; ask the user to run iphone-control setup. Auto-unlock passcodes are stored per device, so a new device without one isn't auto-unlocked. Not possible while IPHONE_UDID is set.\n\nReturns: one line of result text, e.g. “Switched to Derrors's iPad (iPad11,1 iOS 26.6.1, 00008020-…)”.",
+      "inputSchema": {
+        "properties": {
+          "device": {
+            "description": "UDID, device name, or auto (back to automatic)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Switch device",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "iphone_batch",
+      "description": "Run several steps in order in one call (up to 20); stops at the first error and says which step it stopped at and how many didn't run.\n\nEach item of steps is {\"tool\": tool name, plus that tool's parameters}; allowed: iphone_tap, iphone_tap_element, iphone_long_press, iphone_swipe, iphone_type_text, iphone_press_button, iphone_launch_app, iphone_terminate_app, iphone_open_url, iphone_wait_for, and {\"tool\": \"wait\", \"seconds\": n} (up to 5). An iphone_tap_element that taps nothing also stops it. All parameters are checked first; if any is wrong, no step runs.\n\nWhen to use: sequences with predictable results (keys, menu levels, forms), saving a round trip per step. When the outcome of a step is uncertain (you don't know where a tap leads), go step by step. then returns the screen once, after the last step (or where it stopped).\n\nReturns: one line of result text, e.g. “1. iphone_launch_app → Launched com.apple.Preferences (one line per step)”. Without then, the result warns if a system alert covers the screen (the action then landed on the alert). With then=elements or then=screenshot it waits for the screen to settle and attaches the element list or screenshot after the action, saving a separate call. If a passcode is configured, the phone is unlocked first.",
+      "inputSchema": {
+        "properties": {
+          "reuse_elements": {
+            "default": false,
+            "description": "Set to true when the steps don't change the layout (e.g. pressing keys on the same keypad): tapping by text reuses the most recent element tree, saving 0.3-0.8 s per step. Don't use it for steps that navigate, or it may tap where things used to be",
+            "type": "boolean"
+          },
+          "steps": {
+            "description": "the steps to run, 1 to 20, e.g. [{\"tool\": \"iphone_tap_element\", \"text\": \"General\"}]",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "then": {
+            "default": "none",
+            "description": "After the action, wait for the screen to settle and return it: elements = element list (up to 80), screenshot = screenshot. Saves a separate call. If the screen was looked at before the action (screenshot, element list), it also says whether the screen changed since; no change means the action may not have taken effect",
+            "enum": [
+              "none",
+              "elements",
+              "screenshot"
+            ],
+            "type": "string"
+          },
+          "then_filter": {
+            "default": "",
+            "description": "With then=elements: only list elements containing this text",
+            "type": "string"
+          },
+          "then_region": {
+            "description": "With then=screenshot: only return this region, enlarged, as [x, y, width, height] (points), e.g. a game board",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "then_settle": {
+            "default": 1.5,
+            "description": "Maximum seconds to wait for the screen to settle before returning it (up to 10). Games and maps are judged by whether the picture is still; raise it for long animations such as chain reactions, it returns as soon as the picture is still",
+            "type": "number"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Batch",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    }
+  ]
+}
