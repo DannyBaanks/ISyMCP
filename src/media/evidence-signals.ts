@@ -4,6 +4,13 @@ export type Stamp = {frame:number; pts:number|null; seconds:number; end_seconds:
 export type Event = {kind:string; seconds:number; end_seconds:number; [key:string]:unknown};
 export const round = (x:number) => Number(x.toFixed(6));
 
+// Code-value luma proxy, not calibrated luminance or an HDR measurement.
+function meanLuma(rgb:Buffer) {
+ let sum=0;
+ for(let i=0;i<pixels;i+=3) sum+=0.2126*rgb[i]+0.7152*rgb[i+1]+0.0722*rgb[i+2];
+ return round(sum*3/pixels);
+}
+
 function difference(a:Buffer,b:Buffer) {
  let total=0, changed=0;
  for(let i=0;i<pixels;i+=3){
@@ -17,7 +24,7 @@ function difference(a:Buffer,b:Buffer) {
 export function scanVideo(raw:Buffer, stamps:Stamp[]) {
  if(raw.length!==pixels*stamps.length) throw Error('frame_count_mismatch');
  const at=(i:number)=>raw.subarray(i*pixels,(i+1)*pixels);
- const frames=stamps.map((stamp,i)=>({...stamp,...difference(at(i),at(Math.max(0,i-1)))}));
+ const frames=stamps.map((stamp,i)=>({...stamp,mean_luma_8bit:meanLuma(at(i)),...difference(at(i),at(Math.max(0,i-1)))}));
  const events:Event[]=[];
  for(let i=1;i<frames.length;i++) {
   const f=frames[i];
@@ -30,9 +37,11 @@ export function scanVideo(raw:Buffer, stamps:Stamp[]) {
     back=k;break;
    }
   }
+  const inspect=[i-1,i,...(back?[back]:i+1<frames.length?[i+1]:[])];
   events.push({...f,kind:back?'brief_change':f.mean_delta>=32?'cut_candidate':'change',
     end_seconds:back?frames[back].seconds:f.end_seconds,
-    last_frame:back?back-1:i, inspect:[i-1,i,...(back?[back]:i+1<frames.length?[i+1]:[])]});
+    last_frame:back?back-1:i, frame_count:back?back-i:1, inspect,
+    context_luma_8bit:inspect.map(n=>frames[n].mean_luma_8bit)});
   if(back) i=back;
  }
  return {events,frames};

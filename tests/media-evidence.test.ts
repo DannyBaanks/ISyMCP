@@ -38,6 +38,14 @@ test('real stdio MCP aligns B-frames, short excursions and audio and returns the
   expect(result.coverage.b_frames).toBeGreaterThan(0);
   expect(intervals(result.items,'brief_change')).toEqual(truth.visual);
   expect(intervals(result.items,'activity')).toEqual(truth.audio);
+  for(const change of result.items.filter((e:any)=>e.kind==='brief_change')){
+   expect(change.frame_count).toBe(change.last_frame-change.frame+1);
+   expect(change.inspect).toEqual([change.frame-1,change.frame,change.last_frame+1]);
+   const [before,during,after]=change.context_luma_8bit;
+   expect(before).toBeLessThan(10);
+   expect(during).toBeGreaterThan(240);
+   expect(after).toBeLessThan(10);
+  }
   const window=data(await query('video_evidence',{view:'frames',start_seconds:0.2,end_seconds:0.4,limit:2,offset:2}));
   expect(window).toMatchObject({total:5,next_offset:4,cache_hit:true});
   expect(window.items.map((f:any)=>f.frame)).toEqual([7,8]);
