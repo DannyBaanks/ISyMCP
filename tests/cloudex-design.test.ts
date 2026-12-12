@@ -23,19 +23,34 @@ async function withServer(checkout: string, run: (client: Client, state: string)
   }
 }
 
+// TEMP diagnostics for the Windows CI stall (#127): per-step timing on stderr.
+const t0 = Date.now();
+const mark = (label: string) => console.error(`[cloudex-timing] +${Date.now() - t0}ms ${label}`);
+
 test("stdio discovery, schema, trace and fail-closed protocol", async () => {
+  mark("test start");
   const checkout = mkdtempSync(join(tmpdir(), "cloudex-contract-"));
   await withServer(checkout, async (client, state) => {
+    mark("connected");
     const { tools } = await client.listTools();
+    mark("listTools");
     expect(tools.map(t => t.name).sort()).toEqual(["claude_design", "cloudex_design"]);
     const uris = (await client.listResources()).resources.map(r => r.uri);
     expect(uris.sort()).toEqual(["cloudex://contracts/request-v1", "cloudex://contracts/response-v1"]);
+    mark("listResources");
     await expect(client.readResource({ uri: uris[0]! })).rejects.toThrow();
+    mark("readResource rejected");
     const tool = tools.find(t => t.name === "cloudex_design")!;
     expect(tool.annotations).toBeUndefined();
     expect(tool.inputSchema.additionalProperties).toBe(false);
     expect(tool.outputSchema?.properties?.authority).toBeDefined();
-    const call = (args: Record<string, unknown>) => client.callTool({ name: tool.name, arguments: args });
+    const call = async (args: Record<string, unknown>) => {
+      const started = Date.now();
+      const result = await client.callTool({ name: tool.name, arguments: args });
+      const text = JSON.stringify(result.content).slice(0, 200);
+      mark(`call ${String(args.action)} ${Date.now() - started}ms isError=${String(result.isError)} ${text}`);
+      return result;
+    };
     expect((await call({ action: "guide" })).isError).toBe(true); // missing engine
     mkdirSync(join(checkout, "docs/design/cloudex"), { recursive: true });
     const path = join(checkout, entry);
@@ -66,8 +81,10 @@ print(json.dumps(dict(schema_version="cloudex-design/1", action=q["action"], aut
     expect(log).toContain('"tool":"cloudex_design"');
     expect(log).toContain('"ok":false');
     expect(log).toContain('"ok":true');
+    mark("trace checked");
   });
-});
+  mark("closed");
+}, 60_000);
 
 test.skipIf(!existsSync(join(root, entry)))("nine real design actions over stdio and a legacy checklist", async () => {
   await withServer(root, async client => {
