@@ -11,7 +11,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { scrubbedEnv } from "../permissions";
 import { markTainted } from "../taint";
 import {
@@ -418,6 +418,13 @@ function parseShowMetadata(stdout: string): Record<string, string> {
   const verMatches = [...stdout.matchAll(/\*\*Verified by:\*\*\s*([^·\n]+)/gi)];
   if (verMatches.length > 0) meta.verified_by = verMatches[verMatches.length - 1]![1]!.trim();
   return meta;
+}
+
+/** true solo si la salida de `isymem show` corresponde al archivo `<slug>.md` exacto (no a un prefijo). */
+export function showsExactSlug(showStdout: string, slug: string): boolean {
+  const m = showStdout.match(/^# File:\s*(.+?)\s*$/m);
+  if (!m) return false;
+  return basename(m[1]!) === `${slug}.md`;
 }
 
 function slugifyTitle(title: string): string {
@@ -1394,10 +1401,12 @@ function memoryAddCore(input: MemoryAddInput, rawOpts?: MemoryServiceOptions): R
   // Idempotencia (solo con el contrato de destino, `destination` definido): si el slug ya existe en este
   // banco, el mismo contenido no se reescribe y un contenido distinto devuelve conflicto explícito.
   // Sin `destination` se conserva el comportamiento anterior (p. ej. compose versiona reescribiendo el slug).
+  // `isymem show` resuelve prefijos únicos (show 'hub-intent' devuelve hub-intent-gus.md), así que la
+  // existencia se decide por el archivo exacto de la cabecera `# File:`, nunca por rc=0.
   const existing = input.destination
     ? runIsymem(["show", slug], { space, agent, user, author }, env, policy)
     : { ok: false, exit_code: 1, stdout: "", stderr: "" };
-  if (existing.ok && existing.stdout.trim()) {
+  if (existing.ok && showsExactSlug(existing.stdout, slug)) {
     if (existing.stdout.includes(finalBody)) {
       return {
         ok: true,
