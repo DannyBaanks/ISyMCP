@@ -80,7 +80,7 @@ export const FAMILY_DESCRIPTIONS: Record<string, string> = {
   "dash": "Sesiones de agentes en claude-dash (Claude Code) y agy-dash (Antigravity): listarlas con id estable y mandar un mensaje a una sesión viva.",
   "ask": "Buzón de preguntas asíncronas de agentes locales (isymcp ask --async): responder con el token de un solo uso del mensaje y despertar al agente.",
   "compose": "Orquestación fail-closed de especificaciones Compose versionadas en ISyMem (compose.save, compose.dispatch, compose.list, compose.complete) con aprobación local del operador y reconciliación con evidencia.",
-  "disk": "Análisis visual y limpieza segura de espacio en disco estilo GNOME Baobab (motor paralelo Zig `baobab_zig_scan`): vista interactiva con gráfico PNG de anillos/árbol (`disk.view` / `baobab`), reportes (`disk.report`), manifiestos de limpieza (`disk.plan`) y ejecución dry-run/confirmada (`disk.apply`)."
+  "disk": "Análisis visual y limpieza segura de espacio en disco estilo GNOME Baobab (motor paralelo Zig `baobab_zig_scan`): vista interactiva con gráfico PNG de anillos/árbol (`disk.view` / `baobab`), detector de archivos repetidos por BLAKE3 y estado Git (`disk.duplicates` / `baobab.dupes`), reportes (`disk.report`), manifiestos de limpieza (`disk.plan`) y ejecución dry-run/confirmada (`disk.apply`)."
 };
 
 /** Consolas registradas (para el vínculo verificado proceso → console_id). Nunca lanza. */
@@ -2208,6 +2208,36 @@ export const GATEWAY_ACTIONS: GatewayAction[] = [
       try {
         const { runDiskView } = await import("../disk/service");
         const res = await runDiskView(args as any);
+        return { ok: true, result: res };
+      } catch (error) {
+        return { ok: false, result: null, error: (error as Error).message };
+      }
+    },
+  },
+  {
+    name: "disk.duplicates",
+    family: "disk",
+    aliases: ["baobab.dupes", "baobab.duplicates", "disk.dupes", "disk.repeated"],
+    glossary: {
+      "description": "Detecta archivos repetidos exactos por peso + BLAKE3 (3 etapas en Zig, ignora hardlinks y .git por defecto), ordenados por espacio desperdiciado, mostrando cuáles copias están versionadas en Git vs sin commit (`untracked`) para decidir rápido qué borrar. Solo lectura; opcional `create_plan: true` genera plan_id para `disk.apply`.",
+      "parameters": {
+        "path": "string (opcional, por defecto $HOME; ej. '~/Development')",
+        "min_size_mb": "number (opcional, tamaño mínimo en MiB; por defecto 1)",
+        "max_groups": "number 1..200 (opcional, máximo de grupos; por defecto 30)",
+        "include_git": "boolean (opcional, incluir .git; por defecto false)",
+        "only_untracked": "boolean (opcional, solo grupos con copias eliminables sin commit; por defecto false)",
+        "verify": "enum opcional: 'full' (por defecto, BLAKE3 completo Top-K) | 'quick' (huella rápida 3 puntos 12 KiB)",
+        "create_plan": "boolean (opcional, persistir plan_id con copias redundantes sin commit verificadas; por defecto false)"
+      },
+      "example": {
+        "action": "disk.duplicates",
+        "arguments": { "path": "~/Development", "min_size_mb": 5, "max_groups": 20, "only_untracked": true }
+      }
+    },
+    handler: async (args) => {
+      try {
+        const { runDiskDuplicates } = await import("../disk/duplicates");
+        const res = await runDiskDuplicates(args as any);
         return { ok: true, result: res };
       } catch (error) {
         return { ok: false, result: null, error: (error as Error).message };

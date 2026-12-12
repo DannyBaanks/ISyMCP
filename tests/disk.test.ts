@@ -1,5 +1,5 @@
 import { expect, test, describe, afterAll } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, linkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { classify, inheritFromRoot, isDeletableTarget, isAllowedPath } from "../src/disk/policy";
@@ -7,6 +7,8 @@ import { buildPlan, planId, type PlanItem } from "../src/disk/plan";
 import { applyPlan } from "../src/disk/apply";
 import { scanTree, scanBaobabTree, findBaobabScanner, type Entry, type ScanResult } from "../src/disk/scan";
 import { runDiskView } from "../src/disk/service";
+import { runDiskDuplicates } from "../src/disk/duplicates";
+import { loadPlan } from "../src/disk/plan";
 
 function asScan(root: string, items: PlanItem[]): ScanResult {
   return {
@@ -289,5 +291,84 @@ describe("scan", () => {
     expect(existsSync(treeOut)).toBe(true);
     const treeBuf = Buffer.from(treemap._mcp_image.data, "base64");
     expect(treeBuf.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  }, 120_000);
+});
+
+describe("duplicates", () => {
+  test("detects exact duplicates, prefers keeping git-tracked copy, ignores hardlinks and different-content same-size files", async () => {
+    const repo = join(base, "dup_repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "backups"), { recursive: true });
+
+    const payloadA = Buffer.alloc(32 * 1024);
+    for (let i = 0; i < payloadA.length; i += 1) payloadA[i] = (i * 17 + 3) & 0xff;
+    const payloadDiffMid = Buffer.from(payloadA);
+    payloadDiffMid[16 * 1024] ^= 0xff;
+
+    const trackedPath = join(repo, "src", "asset.bin");
+    const untrackedCopy = join(repo, "backups", "asset_copy.bin");
+    const diffSameSize = join(repo, "backups", "asset_diff.bin");
+    const hardlinkPath = join(repo, "src", "asset_link.bin");
+
+    writeFileSync(trackedPath, payloadA);
+    writeFileSync(untrackedCopy, payloadA);
+    writeFileSync(diffSameSize, payloadDiffMid);
+    linkSync(trackedPath, hardlinkPath);
+
+    Bun.spawnSync(["git", "init", "-q", repo], { stdout: "pipe", stderr: "pipe" });
+    Bun.spawnSync(["git", "-C", repo, "add", "src/asset.bin"], { stdout: "pipe", stderr: "pipe" });
+    Bun.spawnSync(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const prevRoots = process.env.ISYMCP_DISK_ROOTS;
+    const prevHome = process.env.CODEX_WEB_HTTP_HOME;
+    process.env.ISYMCP_DISK_ROOTS = base;
+    process.env.CODEX_WEB_HTTP_HOME = join(base, "state");
+    try {
+      const res = await runDiskDuplicates({
+        path: repo,
+        min_size_mb: 0.01,
+        max_groups: 10,
+        only_untracked: true,
+        create_plan: true,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.groups).toHaveLength(1);
+      const group = res.groups[0]!;
+      expect(group.count).toBe(2); // hardlink excluded, diffSameSize excluded
+      expect(group.bytes).toBe(32 * 1024);
+      expect(group.wasted_bytes).toBe(32 * 1024);
+      expect(group.suggested_keep).toBe(trackedPath);
+
+      const keepCopy = group.copies.find((c) => c.path === trackedPath)!;
+      const delCopy = group.copies.find((c) => c.path === untrackedCopy)!;
+      expect(keepCopy.action).toBe("keep");
+      expect(keepCopy.git_status).toBe("tracked_clean");
+      expect(delCopy.action).toBe("remove");
+      expect(delCopy.safe_to_delete).toBe(true);
+      expect(delCopy.git_status).toBe("untracked");
+      expect(res.ascii_summary).toContain("SIN COMMIT");
+
+      expect(res.plan?.plan_id).toMatch(/^[a-f0-9]{64}$/);
+      const loaded = loadPlan(res.plan!.plan_id, { CODEX_WEB_HTTP_HOME: join(base, "state") });
+      expect(loaded?.items.map((i) => i.path)).toEqual([untrackedCopy]);
+
+      // Verify JS fallback matches the same duplicate group
+      const fallback = await runDiskDuplicates({
+        path: repo,
+        min_size_mb: 0.01,
+        engine: "du",
+      });
+      expect(fallback.engine).toBe("du");
+      expect(fallback.groups).toHaveLength(1);
+      expect(fallback.groups[0]!.suggested_keep).toBe(trackedPath);
+    } finally {
+      if (prevRoots === undefined) delete process.env.ISYMCP_DISK_ROOTS;
+      else process.env.ISYMCP_DISK_ROOTS = prevRoots;
+      if (prevHome === undefined) delete process.env.CODEX_WEB_HTTP_HOME;
+      else process.env.CODEX_WEB_HTTP_HOME = prevHome;
+    }
   }, 120_000);
 });

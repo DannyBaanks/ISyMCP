@@ -13,6 +13,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { allowedRoots, classify, isProposable } from "./policy";
 import { humanBytes } from "./scan";
+import { runDiskDuplicates } from "./duplicates";
 import { runDiskApply, runDiskPlan, runDiskReport, runDiskView } from "./service";
 
 export { humanBytes };
@@ -70,6 +71,36 @@ export function registerDiskTools(server: McpServer): void {
             ...(_mcp_image ? [{ type: "image" as const, data: _mcp_image.data, mimeType: _mcp_image.mimeType }] : []),
           ],
         };
+      } catch (error) {
+        return errJson((error as Error).message);
+      }
+    },
+  );
+
+  server.registerTool(
+    "disk_duplicates",
+    {
+      description:
+        "Detecta archivos repetidos exactos ordenados por espacio desperdiciado ((copias - 1) * peso), usando embudo de 3 etapas en Zig " +
+        "(tamaño -> BLAKE3 parcial 8 KiB -> BLAKE3 completo; ignora hardlinks y .git por defecto). Para cada copia reporta estado Git " +
+        "(tracked_clean / tracked_modified / untracked 'sin commit' / not_in_git) y sugiere qué copia conservar (`keep`) y cuáles " +
+        "puedes eliminar rápido (`remove` sin commit). Solo lectura por defecto; con `create_plan=true` guarda un `plan_id` verificable " +
+        "(solo copias redundantes sin commit) listo para revisar en `disk_apply`.",
+      inputSchema: {
+        path: z.string().optional().describe("Ruta a analizar (por defecto $HOME). Acepta ~/..."),
+        min_size_mb: z.number().nonnegative().optional().describe("Tamaño mínimo de archivo en MiB (por defecto 1 MiB; usa 0.01 para archivos pequeños)"),
+        max_groups: z.number().int().min(1).max(200).optional().describe("Máximo de grupos de duplicados a devolver (por defecto 30)"),
+        include_git: z.boolean().optional().describe("Incluir archivos internos de .git/.hg/.svn (por defecto false)"),
+        only_untracked: z.boolean().optional().describe("Mostrar solo grupos que tengan copias eliminables sin commit / fuera de git (por defecto false)"),
+        verify: z.enum(["full", "quick"]).optional().describe("'full' (por defecto): BLAKE3 completo Top-K; 'quick': huella rápida de 3 puntos (12 KiB) sin leer archivos enteros"),
+        create_plan: z.boolean().optional().describe("Si es true, persiste un plan_id con SOLO las copias redundantes sin commit verificadas al 100% para revisar en disk_apply (por defecto false)"),
+        timeout_ms: z.number().int().min(1000).max(600_000).optional().describe("Presupuesto de tiempo en ms (por defecto 180000)"),
+      },
+      annotations: readOnly,
+    },
+    async (args) => {
+      try {
+        return okJson(await runDiskDuplicates(args));
       } catch (error) {
         return errJson((error as Error).message);
       }
