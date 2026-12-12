@@ -1,5 +1,6 @@
 // src/control-center/service.ts — Servicios backend para el ISyMCP Control Center.
-import { homedir } from "node:os";
+import { readTaskCounts, type TaskCounts } from "./operator-service";
+import { homedir, hostname, platform } from "node:os";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { bridgeAuthHeaders } from "../local-guard";
@@ -162,6 +163,7 @@ export async function getControlCenterOverview(bridgePort = "8791"): Promise<Con
   });
 
   // 4. Métricas de cola y leases (desde SQLite WAL)
+  let counts: TaskCounts | undefined;
   let activeLeasesCount = 0;
   let totalTasksCount = 0;
   let unackedTasksCount = 0;
@@ -169,6 +171,7 @@ export async function getControlCenterOverview(bridgePort = "8791"): Promise<Con
   try {
     const { db } = openBridgeMonitorStack();
     try {
+      counts = readTaskCounts(db);
       const now = Date.now();
       const leaseRow = db
         .query("SELECT COUNT(*) as count FROM leases WHERE revoked_at IS NULL AND expires_at > ?")
@@ -200,11 +203,13 @@ export async function getControlCenterOverview(bridgePort = "8791"): Promise<Con
 
   return {
     ts: new Date().toISOString(),
+    computer: { name: hostname(), platform: platform() },
     services,
     monitor: {
       status: monitorStatus,
       url: `http://127.0.0.1:${monitorPort}`,
       pid: monitorPid,
+      counts,
       activeLeasesCount,
       totalTasksCount,
       unackedTasksCount,
@@ -235,8 +240,16 @@ export function getControlCenterTasks(
   const { db, monitor } = openBridgeMonitorStack(env);
   try {
     const records = monitor.listTasks(limit);
+    let consoles: Array<{console_id:string;task_id:string;title:string;agent:string}> = [];
+    try { consoles = db.query('SELECT console_id, task_id, title, agent FROM console_sessions').all() as typeof consoles; } catch { /* No consoles registered yet. */ }
+    const recipient = (t: TaskRecord) => {
+      const c = consoles.find(c => t.conversation_ref === 'console:' + c.console_id || t.task_id === c.task_id);
+      return c ? { console_id:c.console_id, name:c.title || c.agent, agent:c.agent } : null;
+    };
     return records.map((t: TaskRecord) => ({
       task_id: t.task_id,
+      recipient: recipient(t),
+      reason: t.reason,
       operation_id: t.operation_id,
       workspace_id: t.workspace_id,
       kind: t.kind,

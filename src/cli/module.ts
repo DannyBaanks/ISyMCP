@@ -26,6 +26,7 @@ import { linkModule } from "./commands/link";
 import { computeModule } from "./commands/compute";
 import { memoryModule } from "./commands/memory";
 import { composeModule } from "./commands/compose";
+import { duetModule } from "./commands/duet";
 
 export interface CliContext {
   /** Raíz del repo (para rutas como backups/). */
@@ -47,7 +48,7 @@ export const CLI_MODULES: CliModule[] = [
   monitorModule, protocolModule,
   healthModule, metricsModule, smokeModule, doctorModule, treeModule, canaryModule, logsModule,
   panelModule, uiModule, execModule, fuzzModule, versionModule, helpModule, dashModule, sandboxModule,
-  hiveModule, linkModule, computeModule, memoryModule, composeModule,
+  hiveModule, linkModule, computeModule, memoryModule, composeModule, duetModule,
   nativeBrowserModule, tableroModule, mediaModule, comfyModule, githubModule,
 ];
 

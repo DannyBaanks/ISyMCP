@@ -36,8 +36,9 @@ describe("CC-04 — MCP Streamable HTTP (SSE) Suite", () => {
     const body = (await res.json()) as any;
     expect(body.ok).toBe(true);
     expect(body.transport).toBe("mcp-sse");
-    expect(body.tools_count).toBe(10);
+    expect(body.tools_count).toBe(body.allowed_tools.length);
     expect(body.allowed_tools).toEqual([
+      "isymcp_control_center_request",
       "isymcp_get_overview",
       "isymcp_get_glossary",
       "isymcp_get_tasks",

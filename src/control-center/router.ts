@@ -73,6 +73,28 @@ export async function handleControlCenterApi(
     });
   }
 
+  if (path === "/api/control-center/tasks" && req.method === "POST") {
+    const { submitOperatorTask } = await import("./operator-service");
+    const result = await submitOperatorTask(await req.json().catch(() => null));
+    return Response.json(result.data, { status: result.status, headers: CORS_HEADERS });
+  }
+  if (path === "/api/control-center/agents" && req.method === "GET") {
+    const { listConsoles } = await import("../console-registry");
+    const { openBridgeMonitorStack } = await import("../remote-monitor");
+    const { db, env } = openBridgeMonitorStack();
+    try {
+      const consoles = listConsoles(db, 100, env).map(c => ({ console_id:c.console_id, name:c.title || c.agent, agent:c.agent, alive:c.alive, state:c.state }));
+      return Response.json({ ok:true, consoles }, { headers:CORS_HEADERS });
+    } finally { db.close(); }
+  }
+  if (path === "/api/control-center/diagnostic" && req.method === "GET") {
+    const { runDoctor } = await import("../doctor");
+    const report = runDoctor();
+    return Response.json({ ok: report.ok, checked_at: new Date().toISOString(), checks: report.checks,
+      summary: { correct: report.checks.filter(c => c.status === "ok").length, warnings: report.checks.filter(c => c.status === "warn").length, failed: report.errors.length },
+    }, { headers: CORS_HEADERS });
+  }
+
   // 4. Aprobación de tareas en AWAITING_APPROVAL (con verificación de workspace)
   if (path === "/api/control-center/tasks/approve" && req.method === "POST") {
     const body = (await req.json().catch(() => null)) as

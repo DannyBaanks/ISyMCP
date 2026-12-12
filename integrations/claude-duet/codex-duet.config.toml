@@ -1,0 +1,11 @@
+# Perfil de Codex para agentes lanzados por Claude Duet. Instálalo con:
+#   cp codex-duet.config.toml ~/.codex/duet.config.toml
+# El servidor lo detecta y lanza `codex exec -p duet`. Red del sandbox SOLO hacia GitHub
+# (vía el proxy de Codex); cualquier otro dominio y las conexiones directas quedan bloqueadas.
+[sandbox_workspace_write]
+network_access = true
+
+[features.network_proxy]
+enabled = true
+allow_local_binding = false
+domains = { "github.com" = "allow", "api.github.com" = "allow" }
