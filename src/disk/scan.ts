@@ -1,7 +1,7 @@
 // src/disk/scan.ts — Motor de escaneo de disco: usa `baobab_zig_scan` (escáner
 // paralelo en Zig con getdents64 + statx + deduplicación de hardlinks) cuando está
 // disponible y cae a `du` nativo como respaldo. Nunca sigue symlinks ni cruza mounts.
-import { existsSync, statfsSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statfsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { classify, inheritFromRoot, type Classification } from "./policy";
@@ -550,7 +550,66 @@ export async function scanTree(
   };
 }
 
-/** Archivos más grandes bajo `root` (opt-in: `find` si no vinieron del escaneo Zig). */
+function largestFilesJs(
+  target: string,
+  minBytes: number,
+  limit: number,
+  timeoutMs: number,
+): { files: Array<{ path: string; bytes: number }>; truncated: boolean } {
+  const deadline = Date.now() + timeoutMs;
+  const files: Array<{ path: string; bytes: number }> = [];
+  const seenIno = new Set<string>();
+  let truncated = false;
+
+  let rootDev: bigint | undefined;
+  try {
+    rootDev = lstatSync(target, { bigint: true }).dev;
+  } catch {
+    rootDev = undefined;
+  }
+
+  const stack = [target];
+  while (stack.length > 0) {
+    if (Date.now() > deadline) {
+      truncated = true;
+      break;
+    }
+    const dir = stack.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const full = join(dir, ent.name);
+      let st;
+      try {
+        st = lstatSync(full, { bigint: true });
+      } catch {
+        continue;
+      }
+      if (rootDev !== undefined && st.dev !== rootDev) continue;
+      if (st.isDirectory()) {
+        stack.push(full);
+      } else if (st.isFile()) {
+        const bytes = Number(st.size);
+        if (bytes < minBytes) continue;
+        if (st.ino !== 0n) {
+          const key = `${st.dev}:${st.ino}`;
+          if (seenIno.has(key)) continue;
+          seenIno.add(key);
+        }
+        files.push({ path: full, bytes });
+      }
+    }
+  }
+  files.sort((a, b) => b.bytes - a.bytes);
+  return { files: files.slice(0, limit), truncated };
+}
+
+/** Archivos más grandes bajo `root` (opt-in: `find` en POSIX con respaldo JS portable). */
 export async function largestFiles(
   root: string,
   minBytes: number,
@@ -558,6 +617,9 @@ export async function largestFiles(
   timeoutMs = 120_000,
 ): Promise<{ files: Array<{ path: string; bytes: number }>; truncated: boolean }> {
   const target = resolve(root);
+  if (process.platform === "win32") {
+    return largestFilesJs(target, minBytes, limit, timeoutMs);
+  }
   const args = [...lowPriority(), "find", target, "-xdev", "-type", "f", "-size", `+${Math.max(0, Math.floor(minBytes / 1024))}k`, "-printf", "%s\\t%p\\n"];
   const result = await run(args, timeoutMs);
   const files: Array<{ path: string; bytes: number }> = [];
@@ -567,6 +629,9 @@ export async function largestFiles(
     const bytes = Number(line.slice(0, tab));
     const rawPath = line.slice(tab + 1).trim();
     if (Number.isFinite(bytes) && rawPath) files.push({ path: resolve(rawPath), bytes });
+  }
+  if (result.code !== 0 && files.length === 0 && !result.timedOut) {
+    return largestFilesJs(target, minBytes, limit, timeoutMs);
   }
   files.sort((a, b) => b.bytes - a.bytes);
   return { files: files.slice(0, limit), truncated: result.timedOut };

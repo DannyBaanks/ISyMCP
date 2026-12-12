@@ -197,6 +197,7 @@ function runJsDuplicatesFallback(target: string, minBytes: number, maxGroups: nu
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     } catch {
       readErrors += 1;
       continue;
