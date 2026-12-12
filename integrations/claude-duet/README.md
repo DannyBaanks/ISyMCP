@@ -22,8 +22,9 @@ cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8733
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
-| `list_repos` | lectura | lista los repositorios autorizados en `repos.txt` y el estado del permiso |
+| `list_repos` | lectura | lista los repositorios autorizados en `repos.txt` y el estado del permiso / modo YOLO |
 | `read_file` | lectura | lee archivos de texto con números de línea y paginación (`start_line`/`end_line`) |
+| `view_image` | lectura | devuelve una imagen local (PNG/JPEG/WEBP/GIF, máx 5 MiB) como bloque visual MCP nativo |
 | `list_files` | lectura | explora archivos y carpetas del repo (filtro `glob`, `max_depth`, omite `.git`/`node_modules`) |
 | `search_code` | lectura | busca código con `ziggrep` (respaldo `rg`/`grep`) |
 | `edit_file` | escritura (grant) | reemplazo exacto atómico (`old_string` → `new_string`) con diff unificado |
@@ -43,12 +44,18 @@ cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8733
 | `exec_status`, `exec_models` | lectura | estado de una petición; modelos disponibles |
 | extra | lectura | las que declares en `read-tools.json` |
 
-Las herramientas de lectura funcionan con el token Bearer dentro de `repos.txt` (con validación realpath anti-traversal). Toda herramienta de escritura o ejecución (`edit_file`, `write_file`, `run_command`, `command_stop`) exige un permiso temporal activo (`isymcp duet on` o `approve.py grant`) y respeta el interruptor `EXEC_DISABLED`.
+Las herramientas de lectura funcionan con el token Bearer dentro de `repos.txt` (con validación realpath anti-traversal). Toda herramienta de escritura o ejecución (`edit_file`, `write_file`, `run_command`, `command_stop`) exige un permiso temporal activo (`isymcp duet on`) o **modo YOLO** (`isymcp duet yolo on`, apagado por defecto), y siempre respeta el interruptor `EXEC_DISABLED`.
+
+En **modo YOLO** (`isymcp duet yolo on`):
+- No hay caducidad ni límite de usos mientras no lo apagues (`isymcp duet yolo off` o `isymcp duet off`).
+- No necesitas añadir carpetas a `repos.txt`: Duet puede pasar cualquier ruta absoluta (o nombre bajo `~/Development`) e incluso omitir `repo` cuando `path`/`cwd` es absoluto.
+- El Bearer token, el interruptor `EXEC_DISABLED`, el saneo de secretos en el entorno y la auditoría en `audit.jsonl` siguen activos.
 
 ```bash
 integrations/claude-duet/approve.py list | show <id> | approve <id> | deny <id>
 integrations/claude-duet/approve.py grant 4 [--uses N] [--open]   # permiso temporal (máx. 24 h, defecto 1000 usos)
 integrations/claude-duet/approve.py grant off | status
+integrations/claude-duet/approve.py yolo on | off | status        # modo YOLO persistente
 integrations/claude-duet/approve.py kill | unkill                 # interruptor
 ```
 
@@ -79,11 +86,12 @@ python3 -m unittest discover -s integrations/claude-duet -p 'test_*.py'
 ## Atajo desde la CLI
 
 ```
-isymcp duet on [2h]  # permiso temporal abierto (máx 24h, 1000 usos); levanta servidor y túnel si están caídos
-isymcp duet reload   # reinicia solo el servidor MCP para cargar cambios sin cambiar la URL del túnel
-isymcp duet status   # permiso, servidor y URL del conector
-isymcp duet off      # revoca el permiso; servidor y túnel siguen (la URL no cambia)
-isymcp duet stop     # revoca y para todo (la próxima URL será otra)
+isymcp duet on [2h]       # permiso temporal abierto (máx 24h, 1000 usos); levanta servidor y túnel si están caídos
+isymcp duet yolo on|off   # modo YOLO persistente (sin caducidad ni repos.txt); apaga con off
+isymcp duet reload        # reinicia solo el servidor MCP para cargar cambios sin cambiar la URL del túnel
+isymcp duet status        # permiso, modo YOLO, servidor y URL del conector
+isymcp duet off           # revoca permiso temporal y modo YOLO; servidor y túnel siguen (la URL no cambia)
+isymcp duet stop          # revoca todo y para servidor y túnel (la próxima URL será otra)
 ```
 
 Si el túnel ya está vivo se reutiliza, así que la URL del conector de claude.ai no cambia.

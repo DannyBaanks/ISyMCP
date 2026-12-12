@@ -43,7 +43,11 @@ describe("isymcp duet", () => {
       const help = runCli(["duet"], env);
       expect(help.code).toBe(0);
       expect(help.out).toContain("isymcp duet on [2h]");
+      expect(help.out).toContain("isymcp duet yolo on|off|status");
       expect(help.out).toContain("isymcp duet reload");
+      const yoloStatus = runCli(["duet", "yolo", "status"], env);
+      expect(yoloStatus.code).toBe(0);
+      expect(yoloStatus.out).toContain("modo yolo: apagado");
     } finally {
       rmSync(state, { recursive: true, force: true });
     }

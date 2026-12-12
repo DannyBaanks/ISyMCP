@@ -14,6 +14,7 @@ autorizado (sin escapes por `..` ni symlinks). Toda ejecución usa entorno limpi
 """
 from __future__ import annotations
 
+import base64
 import difflib
 import fnmatch
 import json
@@ -33,6 +34,7 @@ MAX_OUTPUT = 64 * 1024
 MAX_READ_LINES = 1000
 DEFAULT_READ_LINES = 400
 MAX_WRITE_BYTES = 1536 * 1024  # 1.5 MiB
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MiB
 MAX_COMMAND_CHARS = 16_000
 SYNC_TIMEOUT_DEFAULT = 45
 SYNC_TIMEOUT_MAX = 90          # por debajo del timeout ~100s de Cloudflare (524)
@@ -122,31 +124,108 @@ def scrubbed_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def resolve_repo(name_or_path: str, repos: list[Path]) -> Path | None:
+def _search_yolo_dir_by_name(name: str) -> Path | None:
+    """En modo YOLO, busca una carpeta por nombre bajo ~/Development (hasta profundidad 2)."""
+    home = Path.home()
+    roots = [home / "Development" / "ISyCo Git", home / "Development"]
+    low = name.lower()
+    ci_hit: Path | None = None
+    for base in roots:
+        if not base.is_dir():
+            continue
+        direct = base / name
+        if direct.is_dir():
+            return direct
+        try:
+            children = sorted(base.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if child.name == name:
+                return child
+            if ci_hit is None and child.name.lower() == low:
+                ci_hit = child
+            nested = child / name
+            if nested.is_dir():
+                return nested
+            try:
+                for grand in child.iterdir():
+                    if grand.is_dir() and grand.name.lower() == low and ci_hit is None:
+                        ci_hit = grand
+            except OSError:
+                pass
+    return ci_hit
+
+
+def resolve_repo(name_or_path: str, repos: list[Path], *, yolo: bool = False) -> Path | None:
     raw = str(name_or_path or "").strip()
-    if not raw or "\x00" in raw:
+    if "\x00" in raw:
         return None
-    # 1. Coincidencia exacta por ruta completa
+    if not raw:
+        return Path.home() if yolo else None
+    # 1. Coincidencia exacta por ruta completa en repos.txt
     for r in repos:
         if str(r) == raw:
             return r if r.is_dir() else None
-    # 2. Coincidencia por nombre base (basename)
+    # 2. Coincidencia por nombre base (basename) en repos.txt
     for r in repos:
         if r.name == raw:
             return r if r.is_dir() else None
+    if not yolo:
+        return None
+    # 3. Modo YOLO: acepta cualquier directorio existente (absoluto o ~/...)
+    expanded = Path(os.path.expanduser(raw))
+    if expanded.is_absolute() and expanded.is_dir():
+        return expanded
+    # 4. Modo YOLO: búsqueda por nombre corto bajo ~/Development
+    if "/" not in raw and "\\" not in raw:
+        return _search_yolo_dir_by_name(raw)
     return None
 
 
+def _is_within_git_dir(path: Path) -> bool:
+    return ".git" in path.parts
+
+
 def resolve_in_repo(
-    repo: Path,
+    repo: Path | None,
     rel_path: str,
     *,
     block_git_dir: bool = False,
+    yolo: bool = False,
 ) -> tuple[Path | None, str | None]:
-    """Resuelve una ruta garantizando que permanezca dentro de `repo` (sin escapes por symlinks o ..)."""
+    """Resuelve una ruta. Fuera de YOLO exige confinamiento estricto dentro de `repo`."""
     raw = str(rel_path or "").strip()
     if "\x00" in raw:
         return None, "ruta con bytes nulos"
+
+    if yolo:
+        if raw and (raw.startswith("/") or raw == "~" or raw.startswith("~/")):
+            try:
+                target = Path(os.path.expanduser(raw)).resolve(strict=False)
+            except OSError as exc:
+                return None, f"ruta inválida: {exc}"
+        else:
+            base = repo if repo is not None else Path.home()
+            try:
+                base_real = base.resolve(strict=True)
+            except OSError:
+                return None, f"directorio base inaccesible: {base}"
+            if not raw or raw == ".":
+                target = base_real
+            else:
+                try:
+                    target = (base_real / raw).resolve(strict=False)
+                except OSError as exc:
+                    return None, f"ruta inválida: {exc}"
+        if block_git_dir and _is_within_git_dir(target):
+            return None, "escritura directa dentro de .git no permitida (usa git vía run_command)"
+        return target, None
+
+    if repo is None:
+        return None, "repo fuera de repos.txt (usa list_repos para ver los disponibles)"
     try:
         repo_real = repo.resolve(strict=True)
     except OSError:
@@ -167,6 +246,32 @@ def resolve_in_repo(
         if rel_parts and rel_parts[0] == ".git":
             return None, "escritura directa dentro de .git no permitida (usa git vía run_command)"
     return target, None
+
+
+def _display_path(target: Path, repo: Path | None) -> tuple[str, str]:
+    if repo is not None:
+        try:
+            repo_real = repo.resolve(strict=True)
+            if target.is_relative_to(repo_real):
+                rel = target.relative_to(repo_real).as_posix() or "."
+                return repo.name, rel
+        except OSError:
+            pass
+    return "local", str(target)
+
+
+def _detect_image_mime(data: bytes, path: Path) -> str | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    ext = path.suffix.lower()
+    return {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".gif": "image/gif", ".webp": "image/webp"}.get(ext)
 
 
 def _is_binary_bytes(sample: bytes) -> bool:
@@ -204,24 +309,30 @@ def _kill_process_group(proc: subprocess.Popen, grace_s: float = 1.5) -> None:
 
 
 # --- Herramientas de lectura -------------------------------------------------
-def tool_list_repos(args: dict, repos: list[Path], grant_summary: Callable[[], str]) -> dict:
+def tool_list_repos(args: dict, repos: list[Path], grant_summary: Callable[[], str], *, yolo: bool = False) -> dict:
     flt = str(args.get("filter") or "").strip().lower()
     matched = [r for r in repos if not flt or flt in r.name.lower() or flt in str(r).lower()]
-    lines = [f"estado_permiso: {grant_summary()}", f"repos ({len(matched)}/{len(repos)}):"]
+    lines = [f"estado_permiso: {grant_summary()}"]
+    if yolo:
+        lines.append("nota_yolo: puedes pasar CUALQUIER ruta absoluta en repo/path/cwd (o cualquier nombre bajo ~/Development) sin agregarlo a repos.txt.")
+    lines.append(f"repos ({len(matched)}/{len(repos)}):")
     for r in matched:
         mark = "" if r.is_dir() else " [no encontrado en disco]"
         lines.append(f"  {r.name} -> {r}{mark}")
     return _ok(clip_output("\n".join(lines)))
 
 
-def tool_read_file(args: dict, repos: list[Path], audit_fn: Callable, ctx: dict) -> dict:
-    repo = resolve_repo(str(args.get("repo", "")), repos)
-    if repo is None:
-        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+def tool_read_file(args: dict, repos: list[Path], audit_fn: Callable, ctx: dict, *, yolo: bool = False) -> dict:
+    raw_repo = str(args.get("repo") or "").strip()
     rel = str(args.get("path") or "").strip()
     if not rel:
         return _err("falta el parámetro path")
-    target, err = resolve_in_repo(repo, rel)
+    repo = resolve_repo(raw_repo, repos, yolo=yolo) if (raw_repo or not yolo) else None
+    if raw_repo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    if not yolo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    target, err = resolve_in_repo(repo, rel, yolo=yolo)
     if err or target is None:
         return _err(err or "ruta inválida")
     if not target.exists():
@@ -233,7 +344,7 @@ def tool_read_file(args: dict, repos: list[Path], audit_fn: Callable, ctx: dict)
         with open(target, "rb") as fh:
             head = fh.read(8192)
         if _is_binary_bytes(head):
-            return _err(f"archivo binario ({size} bytes): {rel}")
+            return _err(f"archivo binario ({size} bytes): {rel} (si es imagen usa view_image)")
         text = target.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return _err(f"no se pudo leer {rel}: {exc}")
@@ -251,19 +362,57 @@ def tool_read_file(args: dict, repos: list[Path], audit_fn: Callable, ctx: dict)
         if end - start + 1 > MAX_READ_LINES:
             end = start + MAX_READ_LINES - 1
 
-    repo_real = repo.resolve(strict=True)
-    rel_display = str(target.relative_to(repo_real))
-    audit_fn("read_file", repo=repo.name, path=rel_display, lines=f"{start}-{end}", client=ctx.get("client"))
+    repo_label, rel_display = _display_path(target, repo)
+    audit_fn("read_file", repo=repo_label, path=rel_display, lines=f"{start}-{end}", client=ctx.get("client"))
 
     if total == 0:
-        return _ok(f"# {repo.name}/{rel_display} (archivo vacío, 0 líneas)")
+        return _ok(f"# {repo_label}/{rel_display} (archivo vacío, 0 líneas)")
     if start > total:
-        return _ok(f"# {repo.name}/{rel_display} (total {total} líneas; start_line={start} está más allá del final)")
+        return _ok(f"# {repo_label}/{rel_display} (total {total} líneas; start_line={start} está más allá del final)")
 
     chunk = [f"{idx}: {all_lines[idx - 1]}" for idx in range(start, end + 1)]
-    header = f"# {repo.name}/{rel_display} (líneas {start}-{end} de {total}, {size} bytes)"
+    header = f"# {repo_label}/{rel_display} (líneas {start}-{end} de {total}, {size} bytes)"
     footer = f"\n# ... quedan {total - end} líneas (continúa con start_line={end + 1})" if end < total else ""
     return _ok(clip_output(header + "\n" + "\n".join(chunk) + footer))
+
+
+def tool_view_image(args: dict, repos: list[Path], audit_fn: Callable, ctx: dict, *, yolo: bool = False) -> dict:
+    raw_repo = str(args.get("repo") or "").strip()
+    rel = str(args.get("path") or "").strip()
+    if not rel:
+        return _err("falta el parámetro path")
+    repo = resolve_repo(raw_repo, repos, yolo=yolo) if (raw_repo or not yolo) else None
+    if raw_repo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    if not yolo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    target, err = resolve_in_repo(repo, rel, yolo=yolo)
+    if err or target is None:
+        return _err(err or "ruta inválida")
+    if not target.exists() or target.is_dir():
+        return _err(f"imagen no encontrada: {rel}")
+    try:
+        size = target.stat().st_size
+        if size <= 0:
+            return _err(f"archivo vacío: {rel}")
+        if size > MAX_IMAGE_BYTES:
+            return _err(f"imagen demasiado grande ({size} bytes; máx {MAX_IMAGE_BYTES}); redimensiónala primero")
+        data = target.read_bytes()
+    except OSError as exc:
+        return _err(f"no se pudo leer {rel}: {exc}")
+
+    mime = _detect_image_mime(data, target)
+    if not mime:
+        return _err(f"formato de imagen no soportado (usa PNG, JPEG, WEBP o GIF): {rel}")
+    repo_label, rel_display = _display_path(target, repo)
+    audit_fn("view_image", repo=repo_label, path=rel_display, bytes=len(data), mime=mime, client=ctx.get("client"))
+    return {
+        "content": [
+            {"type": "text", "text": f"# imagen {repo_label}/{rel_display} ({mime}, {len(data)} bytes)"},
+            {"type": "image", "data": base64.b64encode(data).decode("ascii"), "mimeType": mime},
+        ],
+        "isError": False,
+    }
 
 
 def _glob_matches(rel_posix: str, name: str, pattern: str) -> bool:
@@ -274,12 +423,15 @@ def _glob_matches(rel_posix: str, name: str, pattern: str) -> bool:
     return False
 
 
-def tool_list_files(args: dict, repos: list[Path]) -> dict:
-    repo = resolve_repo(str(args.get("repo", "")), repos)
-    if repo is None:
-        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+def tool_list_files(args: dict, repos: list[Path], *, yolo: bool = False) -> dict:
+    raw_repo = str(args.get("repo") or "").strip()
     rel = str(args.get("path") or ".").strip() or "."
-    target, err = resolve_in_repo(repo, rel)
+    repo = resolve_repo(raw_repo, repos, yolo=yolo) if (raw_repo or not yolo) else None
+    if raw_repo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    if not yolo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    target, err = resolve_in_repo(repo, rel, yolo=yolo)
     if err or target is None:
         return _err(err or "ruta inválida")
     if not target.exists():
@@ -292,7 +444,7 @@ def tool_list_files(args: dict, repos: list[Path]) -> dict:
     limit = min(max(int(args.get("limit") or 200), 1), 1000)
     include_hidden = bool(args.get("include_hidden", False))
 
-    repo_real = repo.resolve(strict=True)
+    base_real = repo.resolve(strict=True) if (repo is not None and target.is_relative_to(repo.resolve(strict=True))) else target
     results: list[str] = []
     truncated = False
 
@@ -311,7 +463,7 @@ def tool_list_files(args: dict, repos: list[Path]) -> dict:
             if entry.is_dir() and not entry.is_symlink():
                 if not include_hidden and name in DEFAULT_SKIP_DIRS:
                     continue
-                rel_posix = entry.relative_to(repo_real).as_posix()
+                rel_posix = entry.relative_to(base_real).as_posix()
                 if not glob_pat:
                     results.append(rel_posix + "/")
                     if len(results) >= limit:
@@ -321,7 +473,7 @@ def tool_list_files(args: dict, repos: list[Path]) -> dict:
                 if truncated:
                     return
             else:
-                rel_posix = entry.relative_to(repo_real).as_posix()
+                rel_posix = entry.relative_to(base_real).as_posix()
                 if glob_pat and not _glob_matches(rel_posix, name, glob_pat):
                     continue
                 results.append(rel_posix)
@@ -330,7 +482,8 @@ def tool_list_files(args: dict, repos: list[Path]) -> dict:
                     return
 
     walk(target, 1)
-    header = f"# {repo.name}/{target.relative_to(repo_real).as_posix() or '.'} ({len(results)} entradas"
+    repo_label, rel_display = _display_path(target, repo)
+    header = f"# {repo_label}/{rel_display} ({len(results)} entradas"
     if truncated:
         header += f", truncado a limit={limit}"
     header += ")"
@@ -391,15 +544,18 @@ def _build_search_argv(
     return None, "none"
 
 
-def tool_search_code(args: dict, repos: list[Path], audit_fn: Callable, ctx: dict) -> dict:
-    repo = resolve_repo(str(args.get("repo", "")), repos)
-    if repo is None:
-        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+def tool_search_code(args: dict, repos: list[Path], audit_fn: Callable, ctx: dict, *, yolo: bool = False) -> dict:
+    raw_repo = str(args.get("repo") or "").strip()
     pattern = str(args.get("pattern") or "")
     if not pattern or "\x00" in pattern or len(pattern) > 2000:
         return _err("pattern vacío, demasiado largo o inválido")
     rel = str(args.get("path") or ".").strip() or "."
-    target, err = resolve_in_repo(repo, rel)
+    repo = resolve_repo(raw_repo, repos, yolo=yolo) if (raw_repo or not yolo) else None
+    if raw_repo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    if not yolo and repo is None:
+        return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
+    target, err = resolve_in_repo(repo, rel, yolo=yolo)
     if err or target is None:
         return _err(err or "ruta inválida")
     if not target.exists():
@@ -411,25 +567,36 @@ def tool_search_code(args: dict, repos: list[Path], audit_fn: Callable, ctx: dic
     context = min(max(int(args.get("context") or 0), 0), 5)
     max_results = min(max(int(args.get("max_results") or 100), 1), 500)
 
-    repo_real = repo.resolve(strict=True)
-    target_rel = target.relative_to(repo_real).as_posix() or "."
+    if repo is not None:
+        repo_real = repo.resolve(strict=True)
+        if target.is_relative_to(repo_real):
+            run_cwd = repo_real
+            target_arg = target.relative_to(repo_real).as_posix() or "."
+        else:
+            run_cwd = target if target.is_dir() else target.parent
+            target_arg = "." if target.is_dir() else target.name
+    else:
+        run_cwd = target if target.is_dir() else target.parent
+        target_arg = "." if target.is_dir() else target.name
+
     argv, backend = _build_search_argv(
-        pattern, target_rel, glob_pat=glob_pat, fixed=fixed, ignore_case=ignore_case, context=context
+        pattern, target_arg, glob_pat=glob_pat, fixed=fixed, ignore_case=ignore_case, context=context
     )
     if argv is None:
         return _err("no se encontró ziggrep, rg ni grep en PATH")
 
-    audit_fn("search_code", repo=repo.name, path=target_rel, backend=backend, client=ctx.get("client"))
+    repo_label, rel_display = _display_path(target, repo)
+    audit_fn("search_code", repo=repo_label, path=rel_display, backend=backend, client=ctx.get("client"))
     try:
         proc = subprocess.run(
-            argv, cwd=str(repo_real), env=scrubbed_env(),
+            argv, cwd=str(run_cwd), env=scrubbed_env(),
             capture_output=True, timeout=SEARCH_TIMEOUT_S, check=False,
         )
     except subprocess.TimeoutExpired:
         return _err(f"búsqueda expiró tras {SEARCH_TIMEOUT_S}s; acota con path o glob")
 
     if proc.returncode == 1 and not proc.stdout:
-        return _ok(f"sin coincidencias para {pattern!r} en {repo.name}/{target_rel}")
+        return _ok(f"sin coincidencias para {pattern!r} en {repo_label}/{rel_display}")
     if proc.returncode not in (0, 1):
         err_msg = proc.stderr.decode("utf-8", "replace").strip() or f"exit_code={proc.returncode}"
         return _err(f"error de {backend}: {err_msg}")
@@ -437,7 +604,7 @@ def tool_search_code(args: dict, repos: list[Path], audit_fn: Callable, ctx: dic
     lines = proc.stdout.decode("utf-8", "replace").splitlines()
     total = len(lines)
     shown = lines[:max_results]
-    header = f"# {backend} en {repo.name}/{target_rel} ({min(total, max_results)}/{total} líneas)"
+    header = f"# {backend} en {repo_label}/{rel_display} ({min(total, max_results)}/{total} líneas)"
     body = "\n".join(shown)
     if total > max_results:
         body += f"\n... ({total - max_results} líneas adicionales omitidas; sube max_results o acota con path/glob)"
@@ -471,12 +638,17 @@ def tool_edit_file(
     authorize_fn: Callable[[dict, dict, str], str | None],
     audit_fn: Callable,
     ctx: dict,
+    *,
+    yolo: bool = False,
 ) -> dict:
     denied = authorize_fn(args, ctx, "edit_file")
     if denied:
         return _err(denied)
-    repo = resolve_repo(str(args.get("repo", "")), repos)
-    if repo is None:
+    raw_repo = str(args.get("repo") or "").strip()
+    repo = resolve_repo(raw_repo, repos, yolo=yolo) if (raw_repo or not yolo) else None
+    if raw_repo and repo is None:
+        return _err("repo fuera de repos.txt")
+    if not yolo and repo is None:
         return _err("repo fuera de repos.txt")
     rel = str(args.get("path") or "").strip()
     if not rel:
@@ -490,7 +662,7 @@ def tool_edit_file(
     if old_str == new_str:
         return _err("old_string y new_string son idénticos (sin cambios)")
 
-    target, err = resolve_in_repo(repo, rel, block_git_dir=True)
+    target, err = resolve_in_repo(repo, rel, block_git_dir=True, yolo=yolo)
     if err or target is None:
         return _err(err or "ruta inválida")
     if not target.exists() or target.is_dir():
@@ -521,10 +693,9 @@ def tool_edit_file(
     except OSError as exc:
         return _err(f"error escribiendo {rel}: {exc}")
 
-    repo_real = repo.resolve(strict=True)
-    rel_display = str(target.relative_to(repo_real))
+    repo_label, rel_display = _display_path(target, repo)
     replaced = count if replace_all else 1
-    audit_fn("edit_file", repo=repo.name, path=rel_display, replacements=replaced, client=ctx.get("client"))
+    audit_fn("edit_file", repo=repo_label, path=rel_display, replacements=replaced, client=ctx.get("client"))
 
     diff_lines = list(difflib.unified_diff(
         original.splitlines(keepends=True),
@@ -534,7 +705,7 @@ def tool_edit_file(
         n=2,
     ))
     diff_text = "".join(diff_lines)
-    return _ok(clip_output(f"editado {repo.name}/{rel_display} ({replaced} reemplazo(s))\n{diff_text}"))
+    return _ok(clip_output(f"editado {repo_label}/{rel_display} ({replaced} reemplazo(s))\n{diff_text}"))
 
 
 def tool_write_file(
@@ -543,12 +714,17 @@ def tool_write_file(
     authorize_fn: Callable[[dict, dict, str], str | None],
     audit_fn: Callable,
     ctx: dict,
+    *,
+    yolo: bool = False,
 ) -> dict:
     denied = authorize_fn(args, ctx, "write_file")
     if denied:
         return _err(denied)
-    repo = resolve_repo(str(args.get("repo", "")), repos)
-    if repo is None:
+    raw_repo = str(args.get("repo") or "").strip()
+    repo = resolve_repo(raw_repo, repos, yolo=yolo) if (raw_repo or not yolo) else None
+    if raw_repo and repo is None:
+        return _err("repo fuera de repos.txt")
+    if not yolo and repo is None:
         return _err("repo fuera de repos.txt")
     rel = str(args.get("path") or "").strip()
     if not rel:
@@ -565,7 +741,7 @@ def tool_write_file(
     if append and not overwrite:
         overwrite = True
 
-    target, err = resolve_in_repo(repo, rel, block_git_dir=True)
+    target, err = resolve_in_repo(repo, rel, block_git_dir=True, yolo=yolo)
     if err or target is None:
         return _err(err or "ruta inválida")
     if target.exists() and target.is_dir():
@@ -584,12 +760,11 @@ def tool_write_file(
     except OSError as exc:
         return _err(f"error escribiendo {rel}: {exc}")
 
-    repo_real = repo.resolve(strict=True)
-    rel_display = str(target.relative_to(repo_real))
+    repo_label, rel_display = _display_path(target, repo)
     action = "append" if append else ("overwrite" if existed else "create")
-    audit_fn("write_file", repo=repo.name, path=rel_display, action=action, bytes=len(data), client=ctx.get("client"))
+    audit_fn("write_file", repo=repo_label, path=rel_display, action=action, bytes=len(data), client=ctx.get("client"))
     line_count = len(content.splitlines())
-    return _ok(f"{action} {repo.name}/{rel_display} ({len(data)} bytes, {line_count} líneas)")
+    return _ok(f"{action} {repo_label}/{rel_display} ({len(data)} bytes, {line_count} líneas)")
 
 
 # --- Ejecución local (síncrona y en segundo plano) ---------------------------
@@ -653,11 +828,14 @@ def tool_run_command(
     authorize_fn: Callable[[dict, dict, str], str | None],
     audit_fn: Callable,
     ctx: dict,
+    *,
+    yolo: bool = False,
 ) -> dict:
     denied = authorize_fn(args, ctx, "run_command")
     if denied:
         return _err(denied)
-    repo = resolve_repo(str(args.get("repo", "")), repos)
+    raw_repo = str(args.get("repo") or "").strip()
+    repo = resolve_repo(raw_repo, repos, yolo=yolo)
     if repo is None:
         return _err("repo fuera de repos.txt (usa list_repos para ver los disponibles)")
     command = args.get("command")
@@ -667,7 +845,7 @@ def tool_run_command(
         return _err("command con bytes nulos")
 
     sub_cwd = str(args.get("cwd") or ".").strip() or "."
-    work_dir, err = resolve_in_repo(repo, sub_cwd)
+    work_dir, err = resolve_in_repo(repo, sub_cwd, yolo=yolo)
     if err or work_dir is None:
         return _err(err or "cwd inválido")
     if not work_dir.is_dir():
@@ -675,8 +853,7 @@ def tool_run_command(
 
     background = bool(args.get("background", False))
     env = scrubbed_env()
-    repo_real = repo.resolve(strict=True)
-    rel_cwd = work_dir.relative_to(repo_real).as_posix() or "."
+    repo_label, rel_cwd = _display_path(work_dir, repo)
 
     if background:
         timeout_s = min(max(int(args.get("timeout") or BG_TIMEOUT_DEFAULT), 1), BG_TIMEOUT_MAX)
@@ -703,7 +880,7 @@ def tool_run_command(
             "id": job_id,
             "pid": proc.pid,
             "status": "running",
-            "repo": repo.name,
+            "repo": repo_label,
             "cwd": str(work_dir),
             "command": command[:2000],
             "timeout_s": timeout_s,
@@ -719,7 +896,7 @@ def tool_run_command(
             "run_command",
             job_id=job_id,
             background=True,
-            repo=repo.name,
+            repo=repo_label,
             cwd=rel_cwd,
             command=command[:300],
             client=ctx.get("client"),
@@ -730,7 +907,7 @@ def tool_run_command(
             daemon=True,
         ).start()
         return _ok(
-            f"job_id={job_id} status=running pid={proc.pid} repo={repo.name} cwd={rel_cwd} timeout={timeout_s}s\n"
+            f"job_id={job_id} status=running pid={proc.pid} repo={repo_label} cwd={rel_cwd} timeout={timeout_s}s\n"
             f"Usa command_status(job_id={job_id!r}) para ver la salida o command_stop para detenerlo."
         )
 
@@ -766,7 +943,7 @@ def tool_run_command(
     audit_fn(
         "run_command",
         background=False,
-        repo=repo.name,
+        repo=repo_label,
         cwd=rel_cwd,
         command=command[:300],
         exit_code=exit_code,
@@ -777,7 +954,7 @@ def tool_run_command(
 
     stdout = out_b.decode("utf-8", "replace")
     stderr = err_b.decode("utf-8", "replace")
-    parts = [f"exit_code={exit_code} duration_ms={duration_ms} repo={repo.name} cwd={rel_cwd}" + (" timed_out=true" if timed_out else "")]
+    parts = [f"exit_code={exit_code} duration_ms={duration_ms} repo={repo_label} cwd={rel_cwd}" + (" timed_out=true" if timed_out else "")]
     if timed_out:
         parts.append(f"(timeout tras {timeout_s}s — para builds/tests largos usa background=true y consulta command_status)")
     if stdout:

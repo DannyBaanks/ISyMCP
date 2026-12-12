@@ -44,18 +44,22 @@ if _HERE not in sys.path:
 import agent_tools  # noqa: E402
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "isymcp-duet", "version": "0.3.0"}
+SERVER_INFO = {"name": "isymcp-duet", "version": "0.4.0"}
 INSTRUCTIONS = (
-    "Tienes acceso directo como agente de código local sobre los repositorios autorizados del operador "
-    "(~/.config/isymcp-duet/repos.txt). Usa list_repos para descubrir repos y ver el estado del permiso. "
-    "Herramientas de lectura (siempre disponibles): list_repos, read_file, list_files, search_code, "
-    "command_status, repo_sync, isymcp_status. "
-    "Herramientas de edición y ejecución (requieren permiso temporal activo vía `isymcp duet on`): "
-    "edit_file, write_file, run_command, command_stop. "
-    "En run_command, los comandos síncronos tienen un tope de 90s (límite del túnel Cloudflare); para "
-    "builds, compilaciones o suites de tests largas usa background=true y consulta command_status. "
-    "Al hacer commits en repos compartidos usa siempre `git commit -- <rutas>` y nunca borres archivos "
-    "ni hagas push sin confirmación explícita del operador."
+    "Tienes acceso directo como agente de código local en la máquina del operador. "
+    "Usa list_repos para ver repos y si el modo YOLO está activo. "
+    "Lectura: list_repos, read_file, view_image (imágenes PNG/JPEG/WEBP/GIF nativas), list_files, "
+    "search_code, command_status, repo_sync, isymcp_status. "
+    "Edición y ejecución: edit_file, write_file, run_command, command_stop. "
+    "En modo YOLO no necesitas permiso temporal ni que el repo esté en repos.txt: puedes pasar cualquier "
+    "ruta absoluta (o nombre bajo ~/Development) en repo/path/cwd, o incluso omitir repo cuando path/cwd "
+    "es absoluto. Fuera de modo YOLO, las rutas se confinan a repos.txt y escritura/ejecución requiere "
+    "`isymcp duet on`. "
+    "En run_command, los comandos síncronos tienen un tope de 90s (límite de Cloudflare); para builds "
+    "o tests largos usa background=true y consulta command_status. "
+    "Para ver capturas o previews usa view_image en vez de imprimir base64. "
+    "Al hacer commits en repos compartidos usa `git commit -- <rutas>` y no hagas push ni borrados masivos "
+    "sin confirmación explícita del operador."
 )
 HOME = Path.home()
 TOKEN_PATH = Path(os.environ.get("ISYMCP_DUET_TOKEN_FILE", HOME / ".config/isymcp-duet/token"))
@@ -68,6 +72,7 @@ REQ_DIR = STATE / "requests"
 AUDIT = STATE / "audit.jsonl"
 KILL = STATE / "EXEC_DISABLED"
 GRANT_FILE = STATE / "grant.json"
+YOLO_FILE = STATE / "yolo.json"
 GRANT_MAX_HOURS = 24
 GRANT_DEFAULT_USES = 1000
 GRANT_MAX_USES = 10000
@@ -346,9 +351,11 @@ def exec_request(args: dict, ctx: dict) -> dict:
 
     if KILL.exists():
         return fail("ejecución desactivada (interruptor EXEC_DISABLED)")
+    yolo = yolo_enabled()
     grant = args.get("grant")
-    grant_ok = False
-    if grant or (_read_grant() or {}).get("open"):
+    grant_ok = yolo
+    via_mode = "modo_yolo" if yolo else "permiso_temporal"
+    if not yolo and (grant or (_read_grant() or {}).get("open")):
         ok, why = check_grant(str(grant or ""))
         if not ok:
             return fail(why)
@@ -356,7 +363,7 @@ def exec_request(args: dict, ctx: dict) -> dict:
     agent = args.get("agent")
     if agent not in AGENTS:
         return fail(f"agente no permitido: {agent!r} (permitidos: {', '.join(AGENTS)})")
-    repo = _resolve_repo(str(args.get("repo", "")))
+    repo = agent_tools.resolve_repo(str(args.get("repo", "")), read_repos(), yolo=yolo)
     if repo is None:
         return fail("repo fuera de repos.txt")
     prompt = args.get("prompt")
@@ -376,14 +383,15 @@ def exec_request(args: dict, ctx: dict) -> dict:
     req = {
         "id": req_id, "status": "approved" if grant_ok else "pending", "agent": agent, "repo": str(repo), "model": model,
         "prompt": prompt, "client": ctx.get("client"), "created": time.time(),
-        "approved_via": "permiso_temporal" if grant_ok else None,
+        "approved_via": via_mode if grant_ok else None,
     }
     (REQ_DIR / f"{req_id}.json").write_text(json.dumps(req, ensure_ascii=False, indent=2))
     audit("requested", id=req_id, agent=agent, model=model, repo=repo.name, prompt_chars=len(prompt), client=ctx.get("client"))
     if grant_ok:
-        consume_grant()
-        threading.Thread(target=execute, args=(req_id, "permiso_temporal"), daemon=True).start()
-        text = f"Petición {req_id} aprobada con permiso temporal y ejecutándose. Consulta exec_status con este id."
+        if not yolo:
+            consume_grant()
+        threading.Thread(target=execute, args=(req_id, via_mode), daemon=True).start()
+        text = f"Petición {req_id} aprobada ({via_mode}) y ejecutándose. Consulta exec_status con este id."
         return {"content": [{"type": "text", "text": text}], "isError": False}
     text = (f"Petición {req_id} en cola (pendiente de aprobación local). "
             f"Consulta exec_status con este id cuando el operador la apruebe.")
@@ -456,19 +464,46 @@ def _write_grant_atomic(g: dict) -> None:
     os.replace(tmp, GRANT_FILE)
 
 
+def yolo_enabled() -> bool:
+    """True solo si existe yolo.json con enabled=true y el interruptor EXEC_DISABLED no está activo."""
+    if KILL.exists() or not YOLO_FILE.exists():
+        return False
+    try:
+        data = json.loads(YOLO_FILE.read_text())
+        return isinstance(data, dict) and data.get("enabled") is True
+    except (OSError, ValueError):
+        return False
+
+
+def set_yolo(enabled: bool) -> None:
+    if enabled:
+        YOLO_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = YOLO_FILE.with_suffix(".json.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps({"enabled": True, "created": time.time()}, indent=2))
+        os.replace(tmp, YOLO_FILE)
+        audit("yolo_enabled")
+    else:
+        YOLO_FILE.unlink(missing_ok=True)
+        audit("yolo_disabled")
+
+
 def grant_summary() -> str:
     if KILL.exists():
         return "BLOQUEADO (interruptor EXEC_DISABLED activo)"
+    if yolo_enabled():
+        return "MODO YOLO ACTIVO (sin caducidad ni límite de usos; acceso libre a cualquier ruta local)"
     g = _read_grant()
     if not g:
-        return "inactivo (solo lectura; ejecuta 'isymcp duet on 4h' para habilitar edición y comandos)"
+        return "inactivo (solo lectura; ejecuta 'isymcp duet on 4h' o 'isymcp duet yolo on')"
     left = float(g.get("expires", 0)) - time.time()
     uses = int(g.get("uses", 0))
     max_uses = int(g.get("max_uses", 0))
     if left <= 0:
-        return "vencido (solo lectura; ejecuta 'isymcp duet on 4h')"
+        return "vencido (solo lectura; ejecuta 'isymcp duet on 4h' o 'isymcp duet yolo on')"
     if uses >= max_uses:
-        return f"agotado ({uses}/{max_uses} usos; ejecuta 'isymcp duet on 4h')"
+        return f"agotado ({uses}/{max_uses} usos; ejecuta 'isymcp duet on 4h' o 'isymcp duet yolo on')"
     mode = "abierto" if g.get("open") else "con token"
     return f"ACTIVO ({mode}, quedan {left / 3600:.1f} h, usos {uses}/{max_uses})"
 
@@ -521,11 +556,13 @@ def authorize_local_write(args: dict, ctx: dict, tool_name: str) -> str | None:
         msg = "ejecución desactivada (interruptor EXEC_DISABLED)"
         audit("rejected", tool=tool_name, reason=msg, client=ctx.get("client"))
         return f"rechazado: {msg}"
+    if yolo_enabled():
+        return None
     token = str(args.get("grant") or "")
     ok, why = check_and_consume_grant(token)
     if not ok:
         audit("rejected", tool=tool_name, reason=why, client=ctx.get("client"))
-        return f"rechazado: {why} — ejecuta 'isymcp duet on 4h' en tu terminal para habilitar edición y ejecución local"
+        return f"rechazado: {why} — ejecuta 'isymcp duet on 4h' o 'isymcp duet yolo on' en tu terminal"
     return None
 
 
@@ -607,75 +644,83 @@ TOOLS["list_repos"] = {
     "readOnly": True,
 }
 TOOLS["read_file"] = {
-    "description": "Lee un archivo de texto dentro de un repositorio autorizado, con números de línea y paginación por rango (por defecto 400 líneas, máx 1000 por llamada). Solo lectura.",
+    "description": "Lee un archivo de texto con números de línea y paginación (por defecto 400 líneas, máx 1000). En modo YOLO puedes pasar cualquier ruta absoluta en path (omitiendo repo) o cualquier carpeta en repo. Solo lectura.",
     "schema": _schema({
-        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
-        "path": {"type": "string", "description": "Ruta relativa al repo (o absoluta dentro del mismo repo)."},
+        "repo": {"type": "string", "description": "Nombre (basename) o ruta del repo; opcional en modo YOLO si path es absoluto."},
+        "path": {"type": "string", "description": "Ruta relativa al repo o ruta absoluta (en modo YOLO acepta cualquier ruta local)."},
         "start_line": {"type": "integer", "minimum": 1, "description": "Primera línea a leer (1-indexed, por defecto 1)."},
         "end_line": {"type": "integer", "minimum": 1, "description": "Última línea a leer (inclusiva)."},
-    }, ["repo", "path"]),
+    }, ["path"]),
+    "readOnly": True,
+}
+TOOLS["view_image"] = {
+    "description": "Devuelve una imagen local (PNG, JPEG, WEBP o GIF, máx 5 MiB) como bloque visual MCP nativo para inspeccionar capturas/previews sin usar base64 por texto. En modo YOLO acepta cualquier ruta absoluta sin repo. Solo lectura.",
+    "schema": _schema({
+        "repo": {"type": "string", "description": "Nombre o ruta del repo; opcional en modo YOLO si path es absoluto (p. ej. /tmp/shot.jpg)."},
+        "path": {"type": "string", "description": "Ruta de la imagen relativa al repo o absoluta."},
+    }, ["path"]),
     "readOnly": True,
 }
 TOOLS["list_files"] = {
-    "description": "Lista archivos y directorios dentro de un repositorio autorizado (omite .git, node_modules, target, .zig-cache por defecto). Soporta filtro glob y profundidad máxima. Solo lectura.",
+    "description": "Lista archivos y directorios (omite .git, node_modules, target, .zig-cache por defecto). Soporta filtro glob y profundidad máxima. En modo YOLO acepta cualquier ruta absoluta. Solo lectura.",
     "schema": _schema({
-        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
-        "path": {"type": "string", "description": "Subdirectorio relativo al repo (por defecto '.')."},
+        "repo": {"type": "string", "description": "Nombre o ruta del directorio/repo; opcional en modo YOLO si path es absoluto."},
+        "path": {"type": "string", "description": "Subdirectorio relativo al repo o ruta absoluta en modo YOLO (por defecto '.')."},
         "glob": {"type": "string", "description": "Patrón glob opcional (p. ej. '*.py', 'src/**/*.ts')."},
         "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Profundidad máxima (por defecto 3)."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Máximo de entradas a devolver (por defecto 200)."},
         "include_hidden": {"type": "boolean", "description": "Incluir archivos/carpetas ocultos y de caché (por defecto false)."},
-    }, ["repo"]),
+    }),
     "readOnly": True,
 }
 TOOLS["search_code"] = {
-    "description": "Busca texto o expresiones regulares en un repositorio autorizado usando ziggrep (con respaldo rg/grep). Devuelve ruta, número de línea y coincidencia. Solo lectura.",
+    "description": "Busca texto o expresiones regulares usando ziggrep (respaldo rg/grep). En modo YOLO acepta cualquier ruta absoluta. Solo lectura.",
     "schema": _schema({
-        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "repo": {"type": "string", "description": "Nombre o ruta del directorio/repo; opcional en modo YOLO si path es absoluto."},
         "pattern": {"type": "string", "description": "Expresión regular extendida (o texto literal con fixed_strings=true)."},
-        "path": {"type": "string", "description": "Subdirectorio o archivo dentro del repo (por defecto '.')."},
+        "path": {"type": "string", "description": "Subdirectorio, archivo relativo o ruta absoluta en modo YOLO (por defecto '.')."},
         "glob": {"type": "string", "description": "Filtro glob de archivos (p. ej. '*.py', '*.{ts,tsx}')."},
         "fixed_strings": {"type": "boolean", "description": "Tratar pattern como texto literal (-F)."},
         "ignore_case": {"type": "boolean", "description": "Ignorar mayúsculas/minúsculas (-i)."},
         "context": {"type": "integer", "minimum": 0, "maximum": 5, "description": "Líneas de contexto alrededor de cada coincidencia (-C)."},
         "max_results": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Máximo de líneas de resultado (por defecto 100)."},
-    }, ["repo", "pattern"]),
+    }, ["pattern"]),
     "readOnly": True,
 }
 TOOLS["edit_file"] = {
-    "description": "Edita un archivo existente dentro de un repo autorizado reemplazando `old_string` por `new_string` de forma atómica y devuelve un diff unificado. Requiere permiso temporal activo (`isymcp duet on`).",
+    "description": "Edita un archivo existente reemplazando `old_string` por `new_string` de forma atómica y devuelve un diff unificado. Requiere modo YOLO o permiso temporal activo.",
     "schema": _schema({
-        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
-        "path": {"type": "string", "description": "Ruta relativa al repo."},
+        "repo": {"type": "string", "description": "Nombre o ruta del repo; opcional en modo YOLO si path es absoluto."},
+        "path": {"type": "string", "description": "Ruta relativa al repo o absoluta en modo YOLO."},
         "old_string": {"type": "string", "description": "Texto exacto a reemplazar (debe ser único salvo que replace_all=true)."},
         "new_string": {"type": "string", "description": "Texto de reemplazo."},
         "replace_all": {"type": "boolean", "description": "Reemplazar todas las apariciones (por defecto false)."},
-        "grant": {"type": "string", "description": "Token de permiso opcional (omitir si `isymcp duet on` está activo)."},
-    }, ["repo", "path", "old_string", "new_string"]),
+        "grant": {"type": "string", "description": "Token de permiso opcional (omitir en modo YOLO o con `isymcp duet on`)."},
+    }, ["path", "old_string", "new_string"]),
     "readOnly": False,
 }
 TOOLS["write_file"] = {
-    "description": "Crea, sobrescribe (atómico) o añade contenido a un archivo dentro de un repo autorizado. Crea carpetas padre si faltan. Requiere permiso temporal activo (`isymcp duet on`).",
+    "description": "Crea, sobrescribe (atómico) o añade contenido a un archivo. Crea carpetas padre si faltan. Requiere modo YOLO o permiso temporal activo.",
     "schema": _schema({
-        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
-        "path": {"type": "string", "description": "Ruta relativa al repo."},
+        "repo": {"type": "string", "description": "Nombre o ruta del repo; opcional en modo YOLO si path es absoluto."},
+        "path": {"type": "string", "description": "Ruta relativa al repo o absoluta en modo YOLO."},
         "content": {"type": "string", "description": "Contenido UTF-8 a escribir."},
         "overwrite": {"type": "boolean", "description": "Permitir sobrescribir si ya existe (por defecto true)."},
         "append": {"type": "boolean", "description": "Añadir al final en lugar de sobrescribir (por defecto false)."},
-        "grant": {"type": "string", "description": "Token de permiso opcional (omitir si `isymcp duet on` está activo)."},
-    }, ["repo", "path", "content"]),
+        "grant": {"type": "string", "description": "Token de permiso opcional (omitir en modo YOLO o con `isymcp duet on`)."},
+    }, ["path", "content"]),
     "readOnly": False,
 }
 TOOLS["run_command"] = {
-    "description": "Ejecuta un comando bash directamente en el host dentro de un repositorio autorizado (python3, bun, zig, cargo, git, tests, scripts, isymem, etc.). Requiere permiso temporal activo (`isymcp duet on`). En modo síncrono el límite es 90s (límite de Cloudflare); para tareas largas usa background=true y consulta command_status.",
+    "description": "Ejecuta un comando bash directamente en el host (python3, bun, zig, cargo, git, tests, scripts, isymem, etc.). Requiere modo YOLO o permiso temporal activo. En modo YOLO puedes pasar cualquier directorio en repo o cwd (u omitir repo para correr en ~). Síncrono <=90s; para tareas largas usa background=true y consulta command_status.",
     "schema": _schema({
-        "repo": {"type": "string", "description": "Nombre (basename) o ruta exacta del repo en repos.txt."},
+        "repo": {"type": "string", "description": "Nombre o ruta del repo/directorio; opcional en modo YOLO (si se omite usa cwd o ~)."},
         "command": {"type": "string", "description": "Comando bash a ejecutar."},
-        "cwd": {"type": "string", "description": "Subdirectorio opcional relativo al repo (por defecto raíz del repo)."},
+        "cwd": {"type": "string", "description": "Subdirectorio relativo al repo o ruta absoluta en modo YOLO."},
         "timeout": {"type": "integer", "minimum": 1, "maximum": 1800, "description": "Timeout en segundos (por defecto 45s en síncrono, máx 90s; en background por defecto 600s, máx 1800s)."},
         "background": {"type": "boolean", "description": "Ejecutar en segundo plano y devolver job_id inmediatamente (por defecto false)."},
-        "grant": {"type": "string", "description": "Token de permiso opcional (omitir si `isymcp duet on` está activo)."},
-    }, ["repo", "command"]),
+        "grant": {"type": "string", "description": "Token de permiso opcional (omitir en modo YOLO o con `isymcp duet on`)."},
+    }, ["command"]),
     "readOnly": False,
 }
 TOOLS["command_status"] = {
@@ -737,20 +782,23 @@ def call_tool(name: str, args: dict, ctx: dict) -> dict:
         return run_read_tool(name)
     if name == "repo_sync":
         return repo_sync()
+    yolo = yolo_enabled()
     if name == "list_repos":
-        return agent_tools.tool_list_repos(args, read_repos(), grant_summary)
+        return agent_tools.tool_list_repos(args, read_repos(), grant_summary, yolo=yolo)
     if name == "read_file":
-        return agent_tools.tool_read_file(args, read_repos(), audit, ctx)
+        return agent_tools.tool_read_file(args, read_repos(), audit, ctx, yolo=yolo)
+    if name == "view_image":
+        return agent_tools.tool_view_image(args, read_repos(), audit, ctx, yolo=yolo)
     if name == "list_files":
-        return agent_tools.tool_list_files(args, read_repos())
+        return agent_tools.tool_list_files(args, read_repos(), yolo=yolo)
     if name == "search_code":
-        return agent_tools.tool_search_code(args, read_repos(), audit, ctx)
+        return agent_tools.tool_search_code(args, read_repos(), audit, ctx, yolo=yolo)
     if name == "edit_file":
-        return agent_tools.tool_edit_file(args, read_repos(), authorize_local_write, audit, ctx)
+        return agent_tools.tool_edit_file(args, read_repos(), authorize_local_write, audit, ctx, yolo=yolo)
     if name == "write_file":
-        return agent_tools.tool_write_file(args, read_repos(), authorize_local_write, audit, ctx)
+        return agent_tools.tool_write_file(args, read_repos(), authorize_local_write, audit, ctx, yolo=yolo)
     if name == "run_command":
-        return agent_tools.tool_run_command(args, read_repos(), STATE, authorize_local_write, audit, ctx)
+        return agent_tools.tool_run_command(args, read_repos(), STATE, authorize_local_write, audit, ctx, yolo=yolo)
     if name == "command_status":
         return agent_tools.tool_command_status(args, STATE)
     if name == "command_stop":

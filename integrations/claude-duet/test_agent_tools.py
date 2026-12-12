@@ -51,6 +51,7 @@ class LocalAgentToolsTest(unittest.TestCase):
             "AUDIT": server.AUDIT,
             "KILL": server.KILL,
             "GRANT_FILE": server.GRANT_FILE,
+            "YOLO_FILE": server.YOLO_FILE,
             "REPOS_FILE": server.REPOS_FILE,
         }
         server.STATE = self.state
@@ -58,6 +59,7 @@ class LocalAgentToolsTest(unittest.TestCase):
         server.AUDIT = self.state / "audit.jsonl"
         server.KILL = self.state / "EXEC_DISABLED"
         server.GRANT_FILE = self.state / "grant.json"
+        server.YOLO_FILE = self.state / "yolo.json"
         server.REPOS_FILE = self.repos_file
         self.ctx = {"client": {"ip": "127.0.0.1", "ua": "unittest"}}
 
@@ -89,12 +91,12 @@ class LocalAgentToolsTest(unittest.TestCase):
         init = server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, self.ctx)
         assert init is not None
         self.assertIn("instructions", init["result"])
-        self.assertEqual(init["result"]["serverInfo"]["version"], "0.3.0")
+        self.assertEqual(init["result"]["serverInfo"]["version"], "0.4.0")
 
         listed = server.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, self.ctx)
         assert listed is not None
         by_name = {t["name"]: t for t in listed["result"]["tools"]}
-        for ro in ("list_repos", "read_file", "list_files", "search_code", "command_status"):
+        for ro in ("list_repos", "read_file", "view_image", "list_files", "search_code", "command_status"):
             self.assertIn(ro, by_name)
             self.assertTrue(by_name[ro]["annotations"]["readOnlyHint"])
             self.assertFalse(by_name[ro]["annotations"]["destructiveHint"])
@@ -245,6 +247,76 @@ class LocalAgentToolsTest(unittest.TestCase):
         g = json.loads(server.GRANT_FILE.read_text())
         self.assertEqual(g["max_uses"], server.GRANT_DEFAULT_USES)
         self.assertGreaterEqual(g["max_uses"], 1000)
+
+    def test_yolo_mode_allows_unlisted_paths_without_grant_and_respects_kill_switch(self) -> None:
+        # Outside repo is rejected before YOLO
+        self.assertTrue(self._rpc("read_file", {"path": str(self.outside)})["isError"])
+        self.assertTrue(self._rpc("run_command", {"command": "echo hi", "cwd": str(self.root)})["isError"])
+
+        # Enable YOLO via approve.cmd_yolo
+        self.assertEqual(approve.cmd_yolo(["on"]), 0)
+        self.assertTrue(server.yolo_enabled())
+
+        # list_repos advertises YOLO mode
+        lr = self._rpc("list_repos", {})
+        self.assertIn("MODO YOLO ACTIVO", lr["content"][0]["text"])
+
+        # Read/write/edit/run_command work on unlisted paths without repo and without grant
+        r = self._rpc("read_file", {"path": str(self.outside)})
+        self.assertFalse(r["isError"])
+        self.assertIn("TOP_SECRET_OUTSIDE", r["content"][0]["text"])
+
+        yolo_file = self.root / "unlisted_proj" / "notes.txt"
+        w = self._rpc("write_file", {"path": str(yolo_file), "content": "alpha\nbeta\n"})
+        self.assertFalse(w["isError"])
+        e = self._rpc("edit_file", {"path": str(yolo_file), "old_string": "beta", "new_string": "gamma"})
+        self.assertFalse(e["isError"])
+        self.assertEqual(yolo_file.read_text(), "alpha\ngamma\n")
+
+        cmd = self._rpc("run_command", {"command": "pwd && cat notes.txt", "cwd": str(yolo_file.parent)})
+        self.assertFalse(cmd["isError"])
+        self.assertIn("gamma", cmd["content"][0]["text"])
+
+        # Direct .git write is still blocked even in YOLO
+        git_blk = self._rpc("write_file", {"path": str(self.repo / ".git" / "config"), "content": "x"})
+        self.assertTrue(git_blk["isError"])
+
+        # Kill switch STILL overrides YOLO
+        server.KILL.touch()
+        self.assertFalse(server.yolo_enabled())
+        blocked = self._rpc("run_command", {"command": "echo nope", "cwd": str(self.root)})
+        self.assertTrue(blocked["isError"])
+        self.assertIn("EXEC_DISABLED", blocked["content"][0]["text"])
+        server.KILL.unlink()
+
+        # Turning off YOLO restores fail-closed behavior
+        self.assertEqual(approve.cmd_yolo(["off"]), 0)
+        self.assertFalse(server.yolo_enabled())
+        self.assertTrue(self._rpc("run_command", {"command": "echo nope", "cwd": str(self.root)})["isError"])
+
+    def test_view_image_returns_native_mcp_image_block(self) -> None:
+        # Minimal valid 1x1 PNG header bytes
+        png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        img_in_repo = self.repo / "shot.png"
+        img_in_repo.write_bytes(png)
+        res = self._rpc("view_image", {"repo": "demo-repo", "path": "shot.png"})
+        self.assertFalse(res["isError"])
+        self.assertEqual(len(res["content"]), 2)
+        self.assertEqual(res["content"][1]["type"], "image")
+        self.assertEqual(res["content"][1]["mimeType"], "image/png")
+
+        # Outside repo rejected without YOLO, allowed with YOLO
+        img_out = self.root / "out.png"
+        img_out.write_bytes(png)
+        self.assertTrue(self._rpc("view_image", {"path": str(img_out)})["isError"])
+        server.set_yolo(True)
+        res2 = self._rpc("view_image", {"path": str(img_out)})
+        self.assertFalse(res2["isError"])
+        self.assertEqual(res2["content"][1]["type"], "image")
 
 
 if __name__ == "__main__":
