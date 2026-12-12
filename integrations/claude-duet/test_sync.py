@@ -51,3 +51,24 @@ class ExtraReadToolsTest(unittest.TestCase):
             self.assertEqual(list(tools), ["board"])
             self.assertEqual(tools["board"]["argv"], ["echo", "ok"])
             self.assertEqual(tools["board"]["cwd"], folder)
+
+
+class CodexProfileTest(unittest.TestCase):
+    def test_profile_only_when_file_exists(self):
+        import os
+        import server
+        with tempfile.TemporaryDirectory() as folder:
+            old = os.environ.get("CODEX_HOME")
+            os.environ["CODEX_HOME"] = folder
+            try:
+                argv = server.AGENTS["codex"]("/repo", "hola")
+                self.assertNotIn("-p", argv)
+                Path(folder, f"{server.CODEX_PROFILE}.config.toml").write_text("")
+                argv = server.AGENTS["codex"]("/repo", "hola")
+                self.assertEqual(argv[:4], ["codex", "exec", "-p", server.CODEX_PROFILE])
+                self.assertEqual(argv[-1], "hola")
+            finally:
+                if old is None:
+                    os.environ.pop("CODEX_HOME", None)
+                else:
+                    os.environ["CODEX_HOME"] = old

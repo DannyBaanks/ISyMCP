@@ -94,9 +94,21 @@ def load_extra_read_tools(path: Path) -> dict:
 READ_TOOLS.update({k: v for k, v in load_extra_read_tools(READ_TOOLS_FILE).items() if k not in READ_TOOLS})
 
 # --- Agentes permitidos (argv fijo; el prompt va como un solo elemento) -------
+# Perfil de Codex para Duet: si existe $CODEX_HOME/<perfil>.config.toml se pasa con -p.
+# El de ejemplo (codex-duet.config.toml) abre la red del sandbox SOLO hacia GitHub vía el proxy de Codex.
+CODEX_PROFILE = os.environ.get("ISYMCP_DUET_CODEX_PROFILE", "duet")
+
+
+def codex_profile_args() -> list[str]:
+    codex_home = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+    if CODEX_PROFILE and (codex_home / f"{CODEX_PROFILE}.config.toml").is_file():
+        return ["-p", CODEX_PROFILE]
+    return []
+
+
 AGENTS = {
     "codex": lambda repo, prompt, model=None: (
-        ["codex", "exec", "-C", repo, "-s", "workspace-write"]
+        ["codex", "exec", *codex_profile_args(), "-C", repo, "-s", "workspace-write"]
         + (["-m", model] if model else []) + [prompt]),
     "agy": lambda repo, prompt, model=None: (
         ["agy", "-p", prompt, "--add-dir", repo] + (["--model", model] if model else [])),
