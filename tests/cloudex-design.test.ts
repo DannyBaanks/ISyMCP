@@ -15,7 +15,7 @@ async function withServer(checkout: string, run: (client: Client, state: string)
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [join(import.meta.dir, "../src/mcp/design.ts")],
-      env: { ...process.env, CLOUDEX_DEBUG: "1", CLOUDEX_TEST_SECRET: "test-only", ISYMCP_CLOUDEX_ROOT: checkout, CODEX_WEB_HTTP_HOME: state } as Record<string, string>,
+      env: { ...process.env, CLOUDEX_TEST_SECRET: "test-only", ISYMCP_CLOUDEX_ROOT: checkout, CODEX_WEB_HTTP_HOME: state } as Record<string, string>,
     }));
     await run(client, state);
   } finally {
@@ -30,7 +30,10 @@ test("stdio discovery, schema, trace and fail-closed protocol", async () => {
     expect(tools.map(t => t.name).sort()).toEqual(["claude_design", "cloudex_design"]);
     const uris = (await client.listResources()).resources.map(r => r.uri);
     expect(uris.sort()).toEqual(["cloudex://contracts/request-v1", "cloudex://contracts/response-v1"]);
-    await expect(client.readResource({ uri: uris[0]! })).rejects.toThrow();
+    // Settle the promise ourselves: on the Windows CI runner `await expect(...).rejects` never
+    // settled here even though the server had already sent the error response.
+    const missing = await client.readResource({ uri: uris[0]! }).then(() => undefined, (error: unknown) => error);
+    expect(missing).toBeInstanceOf(Error);
     const tool = tools.find(t => t.name === "cloudex_design")!;
     expect(tool.annotations).toBeUndefined();
     expect(tool.inputSchema.additionalProperties).toBe(false);
