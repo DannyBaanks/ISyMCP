@@ -2,7 +2,7 @@
 // Integración: `ISYMEM_BIN=<worktree ISyMem>/agent_memory.py bun test tests/memory-destination.test.ts`
 // (sin ISYMEM_BIN usa el CLI instalado; los recibos del CLI solo aparecen con el CLI que los implementa).
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -24,15 +24,19 @@ const hasIsymem = (() => {
   }
 })();
 
+// El CLI de ISyMem define "compartido" como <ProjectRoot>/docs/agent/memory (REPO_MEM_LINK), no como
+// cualquier ISYMEM_DIR: un banco temporal vía ISYMEM_DIR se clasifica como private_custom. Por eso el
+// banco compartido aislado es <root>/proj/docs/agent/memory y se fija con ISYMEM_PROJECT_ROOT.
 function isolatedEnv(root: string): Record<string, string | undefined> {
-  const sharedDir = join(root, "shared-bank");
+  const projectRoot = join(root, "proj");
+  const sharedDir = join(projectRoot, "docs", "agent", "memory");
   const sharedState = join(root, "shared-state");
   const bridgeHome = join(root, "bridge-home");
   for (const d of [sharedDir, sharedState, bridgeHome]) mkdirSync(d, { recursive: true });
   return {
     ...process.env,
     CODEX_WEB_HTTP_HOME: bridgeHome,
-    ISYMEM_DIR: sharedDir,
+    ISYMEM_PROJECT_ROOT: projectRoot,
     ISYMEM_STATE_DIR: sharedState,
     ISYMEM_AGENTS_DIR: join(root, "agents"),
     NODE_ENV: "test",
@@ -147,7 +151,7 @@ describe.skipIf(!hasIsymem)("memory_add destino × ISyMem", () => {
     // La nota está en el banco del agente, no en el compartido.
     const agentNote = join(tmp, "agents", "chatgpt", "bank", "intent-gus.md");
     expect(existsSync(agentNote)).toBe(true);
-    expect(existsSync(join(tmp, "shared-bank", "intent-gus.md"))).toBe(false);
+    expect(existsSync(join(tmp, "proj", "docs", "agent", "memory", "intent-gus.md"))).toBe(false);
     // Adversarial negativo: otro agente (astra) no la ve por título ni por término.
     const other = memoryRecall({ query: "Intent GUS IntentLang neuronal", agent: "astra" }, { env });
     expect(JSON.stringify(other)).not.toContain("intent-gus");
@@ -158,7 +162,7 @@ describe.skipIf(!hasIsymem)("memory_add destino × ISyMem", () => {
     expect(res.ok).toBe(true);
     expect(res.destination).toMatchObject({ visibility: "shared", discoverable_by_others: true });
     expect((res.warnings as Array<{ code: string }>).map((w) => w.code)).not.toContain("DESTINATION_IMPLICIT");
-    expect(existsSync(join(tmp, "shared-bank", "intent-gus-shared.md"))).toBe(true);
+    expect(existsSync(join(tmp, "proj", "docs", "agent", "memory", "intent-gus-shared.md"))).toBe(true);
     const other = memoryRecall({ query: "Intent GUS IntentLang neuronal", agent: "astra" }, { env });
     expect(JSON.stringify(other)).toContain("intent-gus-shared");
   });
@@ -168,14 +172,14 @@ describe.skipIf(!hasIsymem)("memory_add destino × ISyMem", () => {
     expect(res.ok).toBe(false);
     expect(String(res.error)).toContain("DESTINATION_MISMATCH expected=shared actual=agent");
     expect(existsSync(join(tmp, "agents", "chatgpt", "bank", "intent-gus.md"))).toBe(false);
-    expect(existsSync(join(tmp, "shared-bank", "intent-gus.md"))).toBe(false);
+    expect(existsSync(join(tmp, "proj", "docs", "agent", "memory", "intent-gus.md"))).toBe(false);
   });
 
   it("contrato destination='private' sobre space='shared': rechaza y no escribe en el compartido", () => {
     const res = memoryAdd(intentGus({ space: "shared", destination: "private", slug: "no-publicar" }), { env });
     expect(res.ok).toBe(false);
     expect(String(res.error)).toContain("expected=private actual=shared");
-    expect(existsSync(join(tmp, "shared-bank", "no-publicar.md"))).toBe(false);
+    expect(existsSync(join(tmp, "proj", "docs", "agent", "memory", "no-publicar.md"))).toBe(false);
   });
 
   it("agente explícito (space='agent') no dispara DESTINATION_IMPLICIT: privado por decisión, sin promoción", () => {
@@ -183,7 +187,7 @@ describe.skipIf(!hasIsymem)("memory_add destino × ISyMem", () => {
     expect(res.ok).toBe(true);
     expect((res.warnings as Array<{ code: string }>).map((w) => w.code)).not.toContain("DESTINATION_IMPLICIT");
     expect(res.destination).toMatchObject({ visibility: "agent_private", discoverable_by_others: false });
-    expect(existsSync(join(tmp, "shared-bank", "intent-gus-explicit.md"))).toBe(false);
+    expect(existsSync(join(tmp, "proj", "docs", "agent", "memory", "intent-gus-explicit.md"))).toBe(false);
   });
 
   it("persistencia separada de visibilidad: banco privado en una ruta no temporal es persistente", () => {
@@ -228,6 +232,29 @@ describe.skipIf(!hasIsymem)("memory_add destino × ISyMem", () => {
       rmSync(persistentRoot, { recursive: true, force: true });
       rmSync(target, { recursive: true, force: true });
     }
+  });
+
+  it("idempotencia: reintentar la misma nota compartida no reescribe ni duplica el cuerpo", () => {
+    const first = memoryAdd(intentGus({ space: "shared", destination: "shared", slug: "idem-1" }), { env });
+    expect(first.ok).toBe(true);
+    const again = memoryAdd(intentGus({ space: "shared", destination: "shared", slug: "idem-1" }), { env });
+    expect(again.ok).toBe(true);
+    expect(again.idempotent).toBe(true);
+    const raw = readFileSync(join(tmp, "proj", "docs", "agent", "memory", "idem-1.md"), "utf8");
+    expect(raw.split("Propuesta de modelo").length - 1).toBe(1);
+  });
+
+  it("conflicto: mismo slug con contenido distinto devuelve error explícito y no sobrescribe", () => {
+    const first = memoryAdd(intentGus({ space: "shared", destination: "shared", slug: "idem-2" }), { env });
+    expect(first.ok).toBe(true);
+    const other = memoryAdd(
+      intentGus({ space: "shared", destination: "shared", slug: "idem-2", body: "Texto completamente distinto." }),
+      { env },
+    );
+    expect(other.ok).toBe(false);
+    expect(String(other.error)).toContain("CONFLICTO");
+    const raw = readFileSync(join(tmp, "proj", "docs", "agent", "memory", "idem-2.md"), "utf8");
+    expect(raw).not.toContain("Texto completamente distinto.");
   });
 
   it("canonicalPath no lanza con rutas inexistentes", () => {

@@ -1327,6 +1327,7 @@ function memoryAddCore(input: MemoryAddInput, rawOpts?: MemoryServiceOptions): R
 
     const argv = ["add", project, `--${input.kind}`, fullText, "--author", author];
     if (input.link?.trim()) argv.push("--link", normalizeSlug(input.link));
+    if (input.destination) argv.push("--destination", input.destination);
 
     const r = runIsymem(argv, { space, agent, user, author, createIfMissing: true }, env, policy);
     appendMemoryAudit(
@@ -1388,6 +1389,42 @@ function memoryAddCore(input: MemoryAddInput, rawOpts?: MemoryServiceOptions): R
   if (project) argv.push("--project", project);
   if (input.why?.trim()) argv.push("--why", input.why.trim());
   if (input.how?.trim()) argv.push("--how", input.how.trim());
+  if (input.destination) argv.push("--destination", input.destination);
+
+  // Idempotencia (solo con el contrato de destino, `destination` definido): si el slug ya existe en este
+  // banco, el mismo contenido no se reescribe y un contenido distinto devuelve conflicto explícito.
+  // Sin `destination` se conserva el comportamiento anterior (p. ej. compose versiona reescribiendo el slug).
+  const existing = input.destination
+    ? runIsymem(["show", slug], { space, agent, user, author }, env, policy)
+    : { ok: false, exit_code: 1, stdout: "", stderr: "" };
+  if (existing.ok && existing.stdout.trim()) {
+    if (existing.stdout.includes(finalBody)) {
+      return {
+        ok: true,
+        mode: "note",
+        idempotent: true,
+        space,
+        ...(space === "agent" ? { agent } : {}),
+        author,
+        slug,
+        ...(project ? { project } : {}),
+        type,
+        evidence,
+        output: "ya existe con el mismo contenido; no se reescribió",
+      };
+    }
+    appendMemoryAudit(
+      { tool: "memory_add", op: "write", decision: "deny", agent, space, project, slug, reason: "slug_conflict" },
+      env,
+    );
+    return {
+      ok: false,
+      space,
+      ...(space === "agent" ? { agent } : {}),
+      slug,
+      error: `CONFLICTO: el slug '${slug}' ya existe en ${space} con contenido distinto. No se sobrescribe; usa otro slug o memory_update.`,
+    };
+  }
 
   const r = runIsymem(argv, { space, agent, author, createIfMissing: true }, env, policy);
   appendMemoryAudit(
