@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseDuetHours } from "../src/cli/commands/duet";
+import { parseDuetHours, tunnelLogExpired } from "../src/cli/commands/duet";
 import { findCliModule } from "../src/cli/module";
 
 const CLI = join(import.meta.dir, "..", "src", "isymcp.ts");
@@ -48,4 +48,9 @@ describe("isymcp duet", () => {
       rmSync(state, { recursive: true, force: true });
     }
   }, 30000);
+
+  it("DU-04: detecta túnel rápido caducado en Cloudflare", () => {
+    expect(tunnelLogExpired("INF Registered tunnel connection connIndex=0")).toBe(false);
+    expect(tunnelLogExpired('ERR Register tunnel error from server side error="Unauthorized: Tunnel not found"')).toBe(true);
+  });
 });

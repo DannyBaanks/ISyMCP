@@ -72,6 +72,21 @@ function tunnelUrl(p: Paths): string | null {
   return all ? all[all.length - 1]! : null;
 }
 
+/** Detecta túnel rápido expirado en Cloudflare (proceso vivo pero en bucle "Tunnel not found"). */
+export function tunnelLogExpired(logText: string): boolean {
+  const tail = logText.slice(-4096);
+  return tail.includes("Unauthorized: Tunnel not found");
+}
+
+function tunnelExpired(p: Paths): boolean {
+  if (!existsSync(p.tunnelLog)) return false;
+  try {
+    return tunnelLogExpired(readFileSync(p.tunnelLog, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 function detached(cmd: string, args: string[], log: string, pidFile: string, cwd?: string): number {
   const fd = openSync(log, "w");
   const child = spawn(cmd, args, { cwd, detached: true, stdio: ["ignore", fd, fd] });
@@ -93,7 +108,8 @@ async function ensureServer(p: Paths): Promise<void> {
 async function ensureTunnel(p: Paths): Promise<{ url: string; fresh: boolean }> {
   const live = pidAlive(p.tunnelPid, "cloudflared");
   const old = tunnelUrl(p);
-  if (live && old) return { url: old, fresh: false };
+  if (live && old && !tunnelExpired(p)) return { url: old, fresh: false };
+  if (live) stopPid(p.tunnelPid, "cloudflared", "túnel caducado");
   detached("cloudflared", ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${p.port}`], p.tunnelLog, p.tunnelPid);
   for (let i = 0; i < 60; i++) {
     const url = tunnelUrl(p);
@@ -168,8 +184,9 @@ export const duetModule: CliModule = {
       const up = await serverUp(p);
       const tpid = pidAlive(p.tunnelPid, "cloudflared");
       const url = tunnelUrl(p);
+      const expired = tpid ? tunnelExpired(p) : false;
       console.log(`  servidor: ${up ? `arriba en 127.0.0.1:${p.port}` : "caído"}`);
-      console.log(`  túnel:    ${tpid && url ? `${url}/mcp (pid ${tpid})` : "caído"}`);
+      console.log(`  túnel:    ${tpid && url ? `${url}/mcp (pid ${tpid}${expired ? ", CADUCADO en Cloudflare: usa 'isymcp duet on' para renovar" : ""})` : "caído"}`);
       process.stdout.write("  ");
       approve(p, ["grant", "status"]);
       return;
