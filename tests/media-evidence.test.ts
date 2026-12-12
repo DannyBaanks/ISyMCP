@@ -97,3 +97,16 @@ test('silent track absence, steady image control, no path disclosure and cache i
   expect((await query(id)).isError).toBe(true);
  }
 });
+
+for (const rate of [24,60]) test('MP4 and distinct flashes at '+rate+' fps',async()=>{
+ const {dir,service,catalog}=sandbox();
+ const file=join(dir,'changes.mp4');
+ const changes="drawbox=c=white:t=fill:enable='eq(n,2)+between(n,7,8)+between(n,14,16)'";
+ await run('ffmpeg',['-v','error','-f','lavfi','-i','color=black:s=160x90:r='+rate+':d=1,'+changes,'-c:v','libx264',file]);
+ const asset_id=(await catalog.add(file)).id;
+ const r=data(await service.call('video_evidence',{asset_id},{taint:false}));
+ expect(r.coverage.frames_scanned).toBe(rate);
+ expect(r.coverage.variable_spacing).toBe(false);
+ expect(r.items.map((i:any)=>[i.frame,i.last_frame])).toEqual([[2,2],[7,8],[14,16]]);
+ expect((await service.call('video_evidence',{asset_id,start_seconds:5},{taint:false})).isError).toBe(true);
+});

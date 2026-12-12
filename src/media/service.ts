@@ -60,7 +60,8 @@ export class MediaService {
    if(this.busy||this.importer.active) return mediaFailure('media_busy');
    this.busy=true;
    try {
-    if(!['video_evidence','video_inspect','media_info','audio_analyze','audio_segments','audio_scan','video_frame','video_contact_sheet','media_transcribe','media_timeline_search','video_vmm'].includes(name)) {this.busy=false;
+    if(!['video_evidence','video_inspect','media_info','audio_analyze','audio_segments','audio_scan','video_frame','video_contact_sheet',
+      'media_transcribe','media_timeline_search','video_vmm'].includes(name)) {this.busy=false;
       throw Error('Unknown media tool');}
    return await withinDeadline(()=>this.catalog.snapshot(args.asset_id,async(asset,path)=>{
     if(name==='video_evidence'||name==='video_inspect')return this.evidence.query(name,args,path,asset.sha256);
