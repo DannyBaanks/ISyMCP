@@ -59,3 +59,14 @@ Variables: `ISYMCP_DUET_PORT` (8733), `ISYMCP_DUET_STATE`, `ISYMCP_DUET_TOKEN_FI
 ```bash
 python3 -m unittest discover -s integrations/claude-duet -p 'test_*.py'
 ```
+
+## Atajo desde la CLI
+
+```
+isymcp duet on 2h    # permiso temporal abierto (máx 24h); levanta servidor y túnel si están caídos
+isymcp duet status   # permiso, servidor y URL del conector
+isymcp duet off      # revoca el permiso; servidor y túnel siguen (la URL no cambia)
+isymcp duet stop     # revoca y para todo (la próxima URL será otra)
+```
+
+Si el túnel ya está vivo se reutiliza, así que la URL del conector de claude.ai no cambia.
