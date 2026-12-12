@@ -43,12 +43,23 @@ function checkoutRoot(): string {
   return process.env.ISYMCP_CLOUDEX_ROOT || join(homedir(), "Development", "ISyCo");
 }
 
+// On Windows `python3` usually resolves to the Microsoft Store alias instead of Python
+// (see src/tablero/config.ts); the rest of the repo calls `python` there.
+function pythonBin(): string {
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+// Python on Windows needs SystemRoot and friends to start; scrubbedEnv keeps only POSIX names.
+const windowsEnv = process.platform === "win32"
+  ? ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"]
+  : [];
+
 function query(args: z.infer<typeof input>, signal: AbortSignal): Promise<z.infer<typeof output>> {
   const root = checkoutRoot();
   const entry = join(root, "docs", "design", "cloudex", "query.py");
   return new Promise((resolve, reject) => {
-    const child = execFile("python3", ["-I", "-B", entry], {
-      env: scrubbedEnv(process.env),
+    const child = execFile(pythonBin(), ["-I", "-B", entry], {
+      env: scrubbedEnv(process.env, windowsEnv),
       cwd: root, signal, timeout: 12_000, maxBuffer: 512 * 1024, encoding: "utf8",
     }, (error, stdout, stderr) => {
       if (error) {
