@@ -1,3 +1,4 @@
+import { registerIphoneTools, IPHONE_INSTRUCTIONS } from "../iphone/register";
 // src/mcp/main.ts — entry point del servidor MCP stdio para el túnel.
 //
 // Protocolo: Model Context Protocol sobre stdio (lo que tunnel-client espera
@@ -125,7 +126,7 @@ const server = new McpServer({
   version: "0.3.0",
   icons: [serverIcon()],
 }, {
-  instructions: buildInstructions(contract),
+  instructions: buildInstructions(contract) + (!isReadOnly && process.env.ISYMCP_DISABLE_IPHONE !== "1" ? "\n\n" + IPHONE_INSTRUCTIONS : ""),
   // ChatGPT guarda un SNAPSHOT del catalogo al conectar (Write 10 / Read 13 congelado mientras el
   // servidor anuncia 45). El protocolo MCP contempla avisar del cambio: se anuncia la capability
   // y se emite notifications/tools/list_changed al terminar de registrar. OpenAI no documenta que
@@ -1191,6 +1192,7 @@ registerGitHubCardTool(server);
 // Métricas de procesos (ISyTask) y mensajes a una consola registrada: tools tipadas delgadas sobre
 // las acciones process.* / tui.message del gateway (mismo backend, mismos gates).
 registerProcessConsoleTools(server);
+if (!isReadOnly) registerIphoneTools(server);
 
 // Recurso oficial: Protocolo de coordinación de agentes
 server.resource(

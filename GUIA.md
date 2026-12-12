@@ -1359,3 +1359,45 @@ Bitácora del vigilante: `journalctl --user -u isymcp-dot -f`.
 
 Si otro `tunnel-client` con el mismo perfil sigue vivo (por ejemplo, lanzado a mano en otro tmux), ChatGPT reparte las llamadas entre los dos backends y el viejo no conoce admin. `admin on` y `admin dot` lo detectan al recargar el túnel y preguntan antes de cerrarlo; si respondes que no, no abren un duplicado. `isymcp tunnel doctor` muestra qué checkout sirve cada túnel y marca como propietario el que corre el código de esta CLI. El vigilante de dot solo avisa: nunca cierra procesos.
 
+
+## Controlar tu iPhone desde ChatGPT.com
+
+En **Ajustes → Complementos → Codex ISyMCP**, pulsa **Actualizar herramientas**.
+Después abre una conversación nueva y pide comprobar el estado de tu iPhone y
+mostrar una captura. La computadora y el túnel deben estar encendidos; conecta
+el iPhone por USB y espera a que su controlador indique `Ready`.
+
+Las 17 herramientas `iphone_*` aparecen directamente en el conector. No necesitan
+`turn_token`. Primero se consulta `iphone_status`, después se mira la pantalla
+con `iphone_screenshot` o `iphone_list_elements`. Para actuar se pueden usar
+`iphone_tap_element`, `iphone_swipe`, `iphone_type_text` y las demás herramientas.
+La captura llega como imagen, no como un bloque JSON. Se comprueba el resultado
+después de actuar. Pagos, borrados, envío de mensajes y cambios de cuentas o
+privacidad requieren confirmación.
+
+Estado real comprobado el 3 de diciembre de 2026:
+
+```text
+WDA ready: True
+Locked: unlocked
+Foreground app: com.apple.springboard
+Screen: 390x844 points
+Daemon: Ready
+```
+
+La comprobación `bun scripts/verify-iphone-chatgpt.ts --screenshot` recibió una
+imagen JPEG real de 92 158 bytes a través del servidor MCP nativo. No ejecutó
+toques, mensajes ni cambios en el teléfono. Esa opción obtiene una captura real;
+sin ella, el script consulta solamente catálogo y estado. La prueba desde la
+interfaz de ChatGPT.com requiere actualizar las herramientas de la cuenta.
+
+Si aparece `Phone not connected`, revisa USB y controlador; actualizar el catálogo
+no conecta físicamente el teléfono. `iphone_launch_app` recibe `app`, usando el
+identificador real que devuelva `iphone_list_apps`. Las coordenadas son puntos.
+Si una acción pierde la respuesta, comprueba el estado y la pantalla antes de
+repetirla: podría haberse ejecutado. El puente no reintenta acciones por su cuenta.
+
+El catálogo se conserva localmente para que el conector arranque aunque el teléfono
+esté desconectado. Se sincroniza con `bun scripts/sync-iphone-catalog.ts` (solo lee
+las definiciones). Para desactivar esta exposición, inicia el backend con
+`ISYMCP_DISABLE_IPHONE=1`; el modo de solo lectura tampoco publica estas herramientas.
