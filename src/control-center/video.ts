@@ -92,14 +92,6 @@ export async function videoPreview(input: z.infer<typeof previewInput>): Promise
 }
 
 export function registerVideoCardTools(server: McpServer): void {
-  server.resource("isymcp_control_center_ui", CONTROL_CENTER_URI, {
-    mimeType: "text/html;profile=mcp-app",
-    description: "Panel interactivo de ISyMCP",
-  }, async () => {
-    const { renderControlCenterEmbeddedHtml } = await import("./ui");
-    return { contents: [{ uri: CONTROL_CENTER_URI, mimeType: "text/html;profile=mcp-app", text: renderControlCenterEmbeddedHtml() }] };
-  });
-
   const metadata = {
     ui: { resourceUri: CONTROL_CENTER_URI, visibility: ["app"] },
     "openai/widgetAccessible": true,

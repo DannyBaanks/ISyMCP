@@ -50,28 +50,6 @@ export function createReadOnlyMcpServer(): McpServer {
     })
   );
 
-  // Alias estándar de compatibilidad para hosts MCP-UI
-  server.resource(
-    "isymcp_control_center_widget",
-    "ui://widgets/control-center",
-    {
-      mimeType: "text/html",
-      description: "Widget interactivo de ISyMCP Control Center para MCP-UI y clientes compatibles",
-    },
-    async () => {
-      const { renderControlCenterEmbeddedHtml } = await import("../control-center/ui");
-      return {
-        contents: [
-          {
-            uri: "ui://widgets/control-center",
-            mimeType: "text/html",
-            text: renderControlCenterEmbeddedHtml(),
-          },
-        ],
-      };
-    }
-  );
-
   return server;
 }
 

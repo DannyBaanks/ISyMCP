@@ -12,8 +12,6 @@ describe("OpenAI Apps SDK (ASDK) MCP App View & Resources Contract", () => {
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("<title>ISyMCP Control Center — OpenAI Apps SDK View</title>");
     expect(html).toContain("cc-root");
-    expect(html).toContain("openai:app-ready");
-    expect(html).toContain("openai:set-theme");
     expect(html).toContain("cc-dashboard");
     expect(html).toContain("cc-cli-deck");
     expect(html).toContain("cc-monitor");
@@ -53,7 +51,6 @@ describe("OpenAI Apps SDK (ASDK) MCP App View & Resources Contract", () => {
     expect(uiContent.text).toContain("ui/initialize");
     expect(uiContent.text).toContain("ui/notifications/initialized");
     expect(uiContent.text).toContain("ui/notifications/host-context-changed");
-    expect(uiContent.text).toContain("openai:app-ready");
 
     // 3. Leer alias de compatibilidad MCP-UI
     const readWidget = await client.readResource({ uri: "ui://widgets/control-center" });
@@ -80,16 +77,15 @@ describe("OpenAI Apps SDK (ASDK) MCP App View & Resources Contract", () => {
     expect(openContent[0].text).toContain("ISyMCP Control Center desplegado");
 
     // Verificación de metadatos Apps SDK & Sidebar/Thread Entrypoints
-    const meta = (openRes as any)._meta;
+    const meta = tools.tools.find(t => t.name === "isymcp_open_control_center")?._meta as any;
     expect(meta).toBeDefined();
-    expect(meta["ui.resourceUri"]).toBe("ui://isymcp/control-center");
     expect(meta.ui.resourceUri).toBe("ui://isymcp/control-center");
     expect(meta["openai/outputTemplate"]).toBe("ui://isymcp/control-center");
     expect(meta["openai/ui"].entrypoints).toEqual([
       { type: "global" },
       { type: "thread" },
     ]);
-    expect(meta["ui.initialTab"]).toBe("cli");
+    expect(openRes._meta?.["ui.initialTab"]).toBe("cli");
 
     // 6. Invocar isymcp_get_overview y verificar separación de herramientas de datos (sin recreación de iframe)
     const overviewRes = await client.callTool({

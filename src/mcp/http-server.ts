@@ -65,8 +65,9 @@ export function createMcpHttpServer(port = PORT, host = HOST): http.Server {
           transport: "mcp-sse",
           profile: "readonly",
           active_sessions: sessions.size,
-          tools_count: 10,
+          tools_count: 11,
           allowed_tools: [
+            "isymcp_control_center_request",
             "isymcp_get_overview",
             "isymcp_get_glossary",
             "isymcp_get_tasks",

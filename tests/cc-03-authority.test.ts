@@ -97,6 +97,7 @@ describe("CC-03 — Suite Integral: Transporte, Aislamiento de Autoridad y E2E",
 
       // Comprobar catálogo exacto de solo lectura
       expect(names).toEqual([
+        "isymcp_control_center_request",
         "isymcp_get_console_log",
         "isymcp_get_consoles",
         "isymcp_get_glossary",
@@ -117,6 +118,14 @@ describe("CC-03 — Suite Integral: Transporte, Aislamiento de Autoridad y E2E",
       expect(names).not.toContain("codex_apply_patch");
       expect(names).not.toContain("isymcp"); // Gateway universal tampoco registrado
       expect(names).not.toContain("github_exec");
+
+      // The UI transport is present, but the readonly server refuses execution.
+      const blocked = await client.call("isymcp_control_center_request", {
+        path: "/api/control-center/cli", method: "POST", body: { command: "version" },
+      });
+      expect(blocked.status).toBe(403);
+      expect((blocked.body as any).ok).toBe(false);
+      expect(String((blocked.body as any).error)).toContain("solo lectura");
     });
 
     it("CC03-AUTH-02: [Control Negativo 1] Intento de invocar 'shell_exec' es RECHAZADO por el backend", async () => {
