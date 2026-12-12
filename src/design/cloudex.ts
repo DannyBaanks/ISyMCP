@@ -3,7 +3,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -90,7 +90,10 @@ export function registerCloudexDesign(server: McpServer): void {
       description: "Contrato JSON Schema completo con las restricciones específicas de cada acción.",
     }, async () => {
       const path = join(checkoutRoot(), "docs", "design", "cloudex", "contracts", `${kind}-v1.schema.json`);
-      const schema = await readFile(path, "utf8");
+      // Check first and read synchronously: on the Windows CI runner an async read of a missing
+      // file never answered, so the client waited until its own 60 s timeout.
+      if (!existsSync(path)) throw new Error(`No se encontró el contrato ${kind}-v1 en el checkout ISYMCP_CLOUDEX_ROOT.`);
+      const schema = readFileSync(path, "utf8");
       return { contents: [{ uri, mimeType: "application/schema+json", text: schema }] };
     });
   }
