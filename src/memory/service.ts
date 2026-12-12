@@ -37,6 +37,13 @@ import {
   type PersonalAccessContext,
   type SensitivityLevel,
 } from "./policy";
+import {
+  classifyDestination,
+  destinationMismatch,
+  destinationWarnings,
+  parseIndexed,
+  type DestinationReceipt,
+} from "./destination";
 
 export interface IsymemRunResult {
   ok: boolean;
@@ -1173,9 +1180,62 @@ export interface MemoryAddInput {
   claim_kind?: "user_statement" | "observation" | "inference";
   sensitivity?: SensitivityLevel;
   evidence_quote?: string;
+  /**
+   * Contrato de destino: 'shared' exige que la nota acabe en el banco compartido (si no, se rechaza sin escribir);
+   * 'private' exige que NO sea compartida. Omitido = comportamiento anterior, con aviso estructurado.
+   */
+  destination?: "shared" | "private";
 }
 
+/** Recibo del destino efectivo (sin rutas absolutas) para una escritura en `space`. */
+function destinationFor(
+  space: MemorySpace,
+  agent: string,
+  user: string,
+  env: Record<string, string | undefined>,
+  policy: MemoryPolicy,
+): DestinationReceipt {
+  const sharedLabel = resolveSharedBankEnv(env, policy).label;
+  const sharedDir = sharedLabel.startsWith("(") ? null : sharedLabel;
+  const logicalBank =
+    space === "shared" ? "shared" : space === "personal" ? `personal:${normalizeUserId(user, policy.default_user)}` : `agent:${normalizeAgentId(agent, policy.default_agent)}`;
+  const bankDir =
+    space === "shared"
+      ? (sharedDir ?? "")
+      : space === "personal"
+        ? resolvePersonalBankPaths(user, env, policy).bankDir
+        : resolveAgentBankPaths(agent, env, policy).bankDir;
+  return classifyDestination({ space, logicalBank, bankDir, sharedDir, env });
+}
+
+/**
+ * memory_add con contrato de destino: decide visibilidad/persistencia ANTES de escribir, rechaza mismatch
+ * sin escribir, y adjunta recibo (destination) y avisos (warnings) al resultado. La escritura no cambia.
+ */
 export function memoryAdd(input: MemoryAddInput, rawOpts?: MemoryServiceOptions): Record<string, unknown> {
+  const opts = mergeOpts(rawOpts);
+  const env = envOf(opts);
+  const policy = readMemoryPolicy(env);
+  const pinned = resolvePinnedAgent(opts, env, policy);
+  const pinnedUser = resolvePinnedUser(opts, env, policy);
+  const space: MemorySpace = input.space === "shared" ? "shared" : input.space === "personal" ? "personal" : "agent";
+  const agent = normalizeAgentId(input.agent, pinned ?? policy.default_agent);
+  const user = normalizeUserId(input.user, pinnedUser ?? policy.default_user);
+
+  const receipt = destinationFor(space, agent, user, env, policy);
+  const mismatch = destinationMismatch(input.destination, space);
+  if (mismatch) {
+    appendMemoryAudit({ tool: "memory_add", op: "write", decision: "deny", agent, space, reason: "destination_mismatch" }, env);
+    return { ok: false, error: mismatch, destination: receipt };
+  }
+  const projectNote = Boolean(input.project?.trim()) || input.kind !== undefined || (input.type ?? "project") === "project";
+  const warnings = destinationWarnings({ receipt, implicitSpace: input.space === undefined, projectNote });
+  const res = memoryAddCore(input, rawOpts);
+  const indexed = res.ok ? parseIndexed(String(res.output ?? "")) : null;
+  return { ...res, destination: { ...receipt, indexed }, warnings };
+}
+
+function memoryAddCore(input: MemoryAddInput, rawOpts?: MemoryServiceOptions): Record<string, unknown> {
   const opts = mergeOpts(rawOpts);
   const env = envOf(opts);
   const policy = readMemoryPolicy(env);

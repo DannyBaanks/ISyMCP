@@ -142,9 +142,11 @@ export function registerMemoryTools(server: McpServer, opts?: MemoryServiceOptio
       description:
         "Guarda un hallazgo persistente en ISyMem (nota estructurada o ancla de 1 línea en el ledger de un proyecto). " +
         "Por defecto guarda en space='agent' (espacio personal del agente) para no mezclar hipótesis con hechos verificados; usa space='shared' para hechos verificados por proyecto. " +
-        "Rechaza secretos automáticamente. Nunca otorga permisos de ejecución.",
+        "Rechaza secretos automáticamente. Nunca otorga permisos de ejecución. " +
+        "La respuesta incluye `destination` (visibilidad, persistencia, discoverable_by_others) y `warnings`: si no pasas space, una nota de proyecto queda privada y se avisa con DESTINATION_IMPLICIT; pregunta a Danny antes de publicarla en shared. Privado no equivale a temporal.",
       inputSchema: {
-        space: spaceWriteEnum.optional().default("agent").describe("Destino: 'agent' (espacio del agente), 'shared' (banco compartido) o 'personal' (contexto personal del usuario)."),
+        space: spaceWriteEnum.optional().describe("Destino: 'agent' (espacio del agente, por defecto si omites space), 'shared' (banco compartido, visible para otros agentes) o 'personal' (contexto personal del usuario)."),
+        destination: z.enum(["shared", "private"]).optional().describe("Contrato: 'shared' rechaza la escritura si el destino efectivo no es compartido; 'private' rechaza si lo es. Omitido = sin contrato, con aviso."),
         agent: z.string().max(32).optional().describe("Espacio personal de agente (por defecto 'chatgpt')."),
         user: z.string().max(32).optional().describe("ID de usuario para space='personal'."),
         author: z.string().max(32).optional().describe("Autor registrado en la nota (por defecto igual a agent)."),
