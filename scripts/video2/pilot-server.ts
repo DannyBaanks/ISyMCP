@@ -19,7 +19,14 @@ const asset=await service.catalog.add(path);
 const server=new McpServer({name:'observation',version:'1.0.0'});
 const annotations={readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true};
 let calls=0,bytes=0;
-async function call(tool:string,params:Record<string,unknown>):Promise<any> {
+let pending=Promise.resolve();
+function call(tool:string,params:Record<string,unknown>):Promise<any> {
+ if(process.argv[3]!=='--serialize')return measure(tool,params);
+ const next=pending.then(()=>measure(tool,params));
+ pending=next.then(()=>{},()=>{});
+ return next;
+}
+async function measure(tool:string,params:Record<string,unknown>):Promise<any> {
  if(++calls>8)throw Error('Call budget');
  const start=performance.now();
  const reply=await service.call(tool,{asset_id:asset.id,...params});
