@@ -144,3 +144,50 @@ documented_local_evidence = [
   'tests/sandbox-isolation.test.ts:/home/isymcp',
   'tests/windows-sandbox.test.ts:c:\\users\\owner',
   'tests/windows-sandbox.test.ts:c:\\users\\private',]
+
+# Synthetic secret fixtures in historical unit tests and audit docs.
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_mocktoken12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_expired12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_aaaa12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_bbbb12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "docs/audit/CC-01-ADVERSARIAL.md"
+value = "ghp_111122223333444455556666777788889999"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "docs/audit/CC-04-SECURITY.md"
+value = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/cc-01-adversarial.test.ts"
+value = "ghp_111122223333444455556666777788889999"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/cc-06-authority-integrity.test.ts"
+value = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+
+[[secret_fixture]]
+rule = "SECRET_002"
+path = "tests/sanitization.test.ts"
+value = "sk-abcdefghijklmnopqrstuvwx"
+
