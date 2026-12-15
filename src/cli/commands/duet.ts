@@ -4,9 +4,10 @@
 // y, si hace falta, levanta el servidor (loopback) y el túnel rápido de Cloudflare.
 // El túnel no se toca si ya está vivo: así la URL del conector de claude.ai no cambia.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, chownSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CliModule } from "../module";
 import { flag } from "../args";
 import { parseDuration } from "../../permissions";
@@ -21,7 +22,33 @@ const USAGE = [
   "     isymcp duet reload              reinicia solo el servidor MCP para cargar cambios (la URL del túnel NO cambia)",
   "     isymcp duet status              permiso, modo YOLO, servidor y URL del túnel",
   "     isymcp duet stop                revoca permisos y para servidor y túnel (la próxima URL será otra)",
+  "     isymcp duet key [new|list|show|revoke|status]  apikeys de Duet (guardar/ver requiere sudo)",
+  "                                     key (sin args) = muestra la key activa, creando una si no hay",
 ].join("\n");
+
+/** HOME del usuario real aunque el CLI corra bajo sudo (donde homedir() sería /root). */
+export function realHome(): string {
+  const sudoUser = process.env.SUDO_USER;
+  if (process.getuid?.() === 0 && sudoUser && sudoUser !== "root") {
+    try {
+      const line = readFileSync("/etc/passwd", "utf8").split("\n").find((l) => l.startsWith(`${sudoUser}:`));
+      const home = line?.split(":")[5];
+      if (home) return home;
+    } catch {
+      /* cae a homedir() */
+    }
+  }
+  return homedir();
+}
+
+/** uid/gid del usuario que invocó sudo (los ficheros del usuario deben quedar suyos, no de root). */
+export function invokingIds(): { uid: number; gid: number } | null {
+  const uid = Number(process.env.SUDO_UID);
+  const gid = Number(process.env.SUDO_GID);
+  if (!Number.isInteger(uid) || uid <= 0 || !Number.isInteger(gid) || gid < 0) return null;
+  return { uid, gid };
+}
+
 
 /** Horas del permiso a partir de `2h`, `90m`, `1.5` (horas) o `--for 2h`. null si no se entiende. */
 export function parseDuetHours(raw: string | undefined): number | null {
@@ -34,12 +61,13 @@ export function parseDuetHours(raw: string | undefined): number | null {
 
 function paths(root: string) {
   const dir = join(root, "integrations", "claude-duet");
-  const state = process.env.ISYMCP_DUET_STATE || join(homedir(), ".local", "state", "isymcp-duet");
+  const state = process.env.ISYMCP_DUET_STATE || join(realHome(), ".local", "state", "isymcp-duet");
   const port = Number(process.env.ISYMCP_DUET_PORT || 8733);
   return {
     dir, state, port,
     serverPid: join(state, "server.pid"), serverLog: join(state, "server.log"),
     tunnelPid: join(state, "cloudflared.pid"), tunnelLog: join(state, "cloudflared.log"),
+    keyHashes: join(state, "keys.hashes.json"),
   };
 }
 type Paths = ReturnType<typeof paths>;
@@ -132,6 +160,191 @@ function stopPid(pidFile: string, needle: string, label: string): void {
   console.log(`  ✓ ${label} parado (pid ${pid})`);
 }
 
+// ---------- apikeys de Duet ----------
+// Las keys en claro viven bajo root (/etc/isymcp-duet/keys.json, 0600): verlas o crearlas exige sudo.
+// El servidor corre como el usuario y nunca ve la key: recibe solo su sha256 en el índice
+// keys.hashes.json del STATE (0600 del usuario), que este CLI reescribe en cada cambio.
+export type DuetKey = {
+  id: string;
+  name: string;
+  key: string;
+  hash: string;
+  prefix: string;
+  created: number;
+  revoked: number | null;
+};
+export type KeyStore = { version: 1; keys: DuetKey[] };
+
+export function keyStorePath(): string {
+  return process.env.ISYMCP_DUET_KEYSTORE || "/etc/isymcp-duet/keys.json";
+}
+
+export function sha256hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function loadKeyStore(path: string): KeyStore {
+  if (!existsSync(path)) return { version: 1, keys: [] };
+  const data = JSON.parse(readFileSync(path, "utf8")) as Partial<KeyStore>;
+  if (!data || !Array.isArray(data.keys)) throw new Error(`keystore inválido (no lo sobrescribo): ${path}`);
+  return { version: 1, keys: data.keys as DuetKey[] };
+}
+
+/** Índice que consume el servidor: id -> {name, prefix, hash, created, active}. Sin secretos en claro. */
+export function hashIndex(store: KeyStore): string {
+  const keys: Record<string, unknown> = {};
+  for (const k of store.keys) {
+    keys[k.id] = { name: k.name, prefix: k.prefix, hash: k.hash, created: k.created, active: k.revoked === null };
+  }
+  return `${JSON.stringify({ version: 1, updated: new Date().toISOString(), keys }, null, 2)}\n`;
+}
+
+export function newDuetKey(name: string): DuetKey {
+  const key = `duet_${randomBytes(24).toString("base64url")}`;
+  return {
+    id: randomBytes(4).toString("hex"),
+    name,
+    key,
+    hash: sha256hex(key),
+    prefix: key.slice(0, 12),
+    created: Math.floor(Date.now() / 1000),
+    revoked: null,
+  };
+}
+
+function ownerOf(path: string): { uid: number; gid: number } | null {
+  try { const st = statSync(path); return { uid: st.uid, gid: st.gid }; } catch { return null; }
+}
+
+/** Escribe 0600 (tmp + rename) y deja el fichero al usuario indicado si se puede. */
+function writePrivate(path: string, body: string, owner: { uid: number; gid: number } | null): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, body, { mode: 0o600 });
+  if (owner) {
+    try { chownSync(tmp, owner.uid, owner.gid); } catch { /* sin CAP_CHOWN: queda como esté */ }
+  }
+  renameSync(tmp, path);
+  chmodSync(path, 0o600);
+}
+
+export function saveKeyStore(path: string, store: KeyStore): void {
+  writePrivate(path, `${JSON.stringify(store, null, 2)}\n`, null);
+}
+
+function requireRoot(hint: string): boolean {
+  if (process.getuid?.() === 0) return true;
+  const cmd = `sudo isymcp duet key${hint ? ` ${hint}` : ""}`;
+  console.error(`✗ esto necesita root: ${cmd}`);
+  console.error(`  (si sudo no encuentra isymcp: ${cmd.replace("sudo isymcp", 'sudo "$(command -v isymcp)"')})`);
+  process.exitCode = 2;
+  return false;
+}
+
+export function countKeys(p: Paths): { active: number; total: number } {
+  if (!existsSync(p.keyHashes)) return { active: 0, total: 0 };
+  try {
+    const idx = JSON.parse(readFileSync(p.keyHashes, "utf8")) as { keys?: Record<string, { active?: boolean }> };
+    const all = Object.values(idx.keys ?? {});
+    return { active: all.filter((v) => v.active !== false).length, total: all.length };
+  } catch {
+    return { active: 0, total: 0 };
+  }
+}
+
+function fmtDate(epoch: number): string {
+  return new Date(epoch * 1000).toISOString().slice(0, 16).replace("T", " ");
+}
+
+function syncKeyHashes(p: Paths): void {
+  mkdirSync(p.state, { recursive: true, mode: 0o700 });
+  const owner = invokingIds() ?? ownerOf(p.state);
+  writePrivate(p.keyHashes, hashIndex(loadKeyStore(keyStorePath())), owner);
+}
+
+function keyCmd(p: Paths, rest: string[]): void {
+  const action = rest[0] && !rest[0].startsWith("--") ? rest[0]! : "";
+  const tail = action ? rest.slice(1) : rest;
+  const store = (): KeyStore => loadKeyStore(keyStorePath());
+  const match = (s: KeyStore, ref: string): DuetKey | undefined => {
+    const hits = s.keys.filter((k) => k.id === ref || k.name === ref || k.prefix === ref || k.key === ref);
+    if (hits.length > 1) throw new Error(`'${ref}' coincide con ${hits.length} keys: usa el id`);
+    return hits[0];
+  };
+
+  if (action === "status") {
+    const n = countKeys(p);
+    console.log(`  keys: ${n.active} activa(s) de ${n.total} · índice ${p.keyHashes}`);
+    if (!existsSync(keyStorePath())) console.log("  (sin keystore todavía: sudo isymcp duet key new)");
+    return;
+  }
+  if (!requireRoot(action === "new" ? "new" : action === "revoke" ? "revoke" : "")) return;
+
+  if (action === "list") {
+    const s = store();
+    if (!s.keys.length) { console.log("  sin apikeys todavía · sudo isymcp duet key new"); return; }
+    console.log("  id        nombre              prefijo       creada            estado");
+    for (const k of s.keys) {
+      const estado = k.revoked === null ? "activa" : "revocada";
+      console.log(`  ${k.id.padEnd(9)} ${k.name.slice(0, 18).padEnd(19)} ${k.prefix.padEnd(13)} ${fmtDate(k.created)}  ${estado}`);
+    }
+    console.log(`  keystore: ${keyStorePath()} (0600, root)`);
+    return;
+  }
+
+  if (action === "revoke") {
+    const ref = tail.find((a) => !a.startsWith("--"));
+    if (!ref) throw new Error("uso: sudo isymcp duet key revoke <id|nombre>");
+    const s = store();
+    const k = match(s, ref);
+    if (!k) throw new Error(`no existe la key '${ref}' (mira: sudo isymcp duet key list)`);
+    if (k.revoked !== null) throw new Error(`la key '${k.id}' ya estaba revocada`);
+    k.revoked = Math.floor(Date.now() / 1000);
+    saveKeyStore(keyStorePath(), s);
+    syncKeyHashes(p);
+    console.log(`  ✓ revocada '${k.name}' (id ${k.id}); el servidor deja de aceptar esa key al instante`);
+    return;
+  }
+
+  if (action === "" || action === "show" || action === "new") {
+    const s = store();
+    if (action === "new") {
+      const name = flag("--name", tail) ?? `key-${s.keys.length + 1}`;
+      const k = newDuetKey(name);
+      s.keys.push(k);
+      saveKeyStore(keyStorePath(), s);
+      syncKeyHashes(p);
+      console.log(k.key);
+      console.log(`  nueva apikey '${name}' (id ${k.id}) guardada en ${keyStorePath()} (0600 root)`);
+      console.log("  úsala como header Authorization: Bearer <key>");
+      return;
+    }
+    const ref = tail.find((a) => !a.startsWith("--"));
+    let k: DuetKey | undefined;
+    if (ref) {
+      k = match(s, ref);
+      if (!k) throw new Error(`no existe la key '${ref}' (mira: sudo isymcp duet key list)`);
+    } else {
+      k = s.keys.filter((x) => x.revoked === null).at(-1);
+      if (!k) {
+        const fresh = newDuetKey("default");
+        s.keys.push(fresh);
+        saveKeyStore(keyStorePath(), s);
+        syncKeyHashes(p);
+        console.log(fresh.key);
+        console.log(`  creada la apikey 'default' (id ${fresh.id}) · ${keyStorePath()}`);
+        return;
+      }
+    }
+    console.log(k.key);
+    console.log(`  '${k.name}' (id ${k.id}) · creada ${fmtDate(k.created)}${k.revoked === null ? "" : " · REVOCADA"}`);
+    console.log("  trátala como contraseña: va en el header Authorization: Bearer <key>");
+    return;
+  }
+
+  throw new Error("uso: isymcp duet key [new|list|show|revoke|status]");
+}
+
 export const duetModule: CliModule = {
   names: ["duet"],
   async run(sub, rest, ctx) {
@@ -141,7 +354,18 @@ export const duetModule: CliModule = {
       return;
     }
     if (!existsSync(join(p.dir, "server.py"))) throw new Error(`no encuentro ${p.dir}/server.py`);
+    const stateExisted = existsSync(p.state);
     mkdirSync(p.state, { recursive: true });
+    // Bajo sudo: si creamos el STATE nosotros, que quede del usuario (el servidor corre como él).
+    if (!stateExisted && process.getuid?.() === 0) {
+      const owner = invokingIds();
+      if (owner) { try { chownSync(p.state, owner.uid, owner.gid); } catch { /* best effort */ } }
+    }
+
+    if (sub === "key") {
+      keyCmd(p, rest);
+      return;
+    }
 
     if (sub === "on") {
       const uses = flag("--uses", rest);
@@ -207,6 +431,8 @@ export const duetModule: CliModule = {
       const expired = tpid ? tunnelExpired(p) : false;
       console.log(`  servidor: ${up ? `arriba en 127.0.0.1:${p.port}` : "caído"}`);
       console.log(`  túnel:    ${tpid && url ? `${url}/mcp (pid ${tpid}${expired ? ", CADUCADO en Cloudflare: usa 'isymcp duet on' para renovar" : ""})` : "caído"}`);
+      const keys = countKeys(p);
+      if (keys.total) console.log(`  keys:     ${keys.active} activa(s) de ${keys.total} (sudo isymcp duet key list)`);
       process.stdout.write("  ");
       approve(p, ["yolo", "status"]);
       process.stdout.write("  ");

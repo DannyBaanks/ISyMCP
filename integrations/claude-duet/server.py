@@ -73,6 +73,9 @@ AUDIT = STATE / "audit.jsonl"
 KILL = STATE / "EXEC_DISABLED"
 GRANT_FILE = STATE / "grant.json"
 YOLO_FILE = STATE / "yolo.json"
+# Índice de hashes de las apikeys de Duet (las gestiona `sudo isymcp duet key`).
+# El servidor corre como el usuario: aquí solo hay sha256, nunca la key en claro.
+KEY_HASHES_FILE = STATE / "keys.hashes.json"
 GRANT_MAX_HOURS = 24
 GRANT_DEFAULT_USES = 1000
 GRANT_MAX_USES = 10000
@@ -204,6 +207,30 @@ def load_or_create_token() -> str:
         fh.write(token + "\n")
     os.chmod(TOKEN_PATH, 0o600)
     return token
+
+
+def load_key_hashes() -> set[str]:
+    """sha256 de las apikeys activas (índice escrito por `sudo isymcp duet key`)."""
+    try:
+        raw = json.loads(KEY_HASHES_FILE.read_text())
+    except (OSError, ValueError):
+        return set()
+    keys = raw.get("keys") if isinstance(raw, dict) else None
+    if not isinstance(keys, dict):
+        return set()
+    out = set()
+    for v in keys.values():
+        if isinstance(v, dict) and v.get("active", True) and isinstance(v.get("hash"), str):
+            out.add(v["hash"])
+    return out
+
+
+def key_hash_allowed(given: bytes, key_hashes) -> bool:
+    """¿`given` (header Authorization completo) es `Bearer <apikey>` de alguna key activa?"""
+    if not given.startswith(b"Bearer ") or not key_hashes:
+        return False
+    digest = hashlib.sha256(given[len(b"Bearer "):]).hexdigest()
+    return any(hmac.compare_digest(digest, h) for h in key_hashes)
 
 
 def audit(event: str, **fields) -> None:
@@ -845,12 +872,24 @@ def handle_rpc(msg: dict, ctx: dict) -> dict | None:
 
 def make_handler(token: str):
     expected = f"Bearer {token}".encode()
+    # Cache del índice de keys: se relee solo cuando cambia el mtime (así `duet key` aplica al instante).
+    cache: dict = {"mtime": None, "hashes": frozenset()}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "isymcp-duet"
 
         def log_message(self, fmt, *args):
             sys.stderr.write("%s %s\n" % (self.command, self.path))
+
+        def _key_hashes(self):
+            try:
+                mtime = KEY_HASHES_FILE.stat().st_mtime_ns
+            except OSError:
+                cache["mtime"], cache["hashes"] = None, frozenset()
+                return cache["hashes"]
+            if cache["mtime"] != mtime:
+                cache["mtime"], cache["hashes"] = mtime, frozenset(load_key_hashes())
+            return cache["hashes"]
 
         def _send(self, code: int, body: bytes = b"", ctype: str = "application/json"):
             self.send_response(code)
@@ -863,7 +902,7 @@ def make_handler(token: str):
 
         def _authorized(self) -> bool:
             given = (self.headers.get("Authorization") or "").encode()
-            return hmac.compare_digest(given, expected)
+            return hmac.compare_digest(given, expected) or key_hash_allowed(given, self._key_hashes())
 
         def _ctx(self) -> dict:
             ip = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or self.client_address[0]

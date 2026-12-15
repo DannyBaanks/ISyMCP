@@ -67,6 +67,8 @@ integrations/claude-duet/approve.py kill | unkill                 # interruptor
 | `~/.config/isymcp-duet/repos.txt` | rutas absolutas, una por línea: repos donde se puede ejecutar |
 | `~/.config/isymcp-duet/sync-repos.json` | opcional: inventario de `repo_sync` (`{"/ruta": {"github": "dueño/repo", "remote": "origin"}}`) |
 | `~/.config/isymcp-duet/read-tools.json` | opcional: herramientas de lectura propias |
+| `/etc/isymcp-duet/keys.json` | apikeys de Duet en claro (0600 root; `sudo isymcp duet key`) |
+| `~/.local/state/isymcp-duet/keys.hashes.json` | índice sha256 de apikeys activas; lo lee el servidor (0600 del usuario) |
 
 `read-tools.json` admite solo argv fijos (sin shell y sin argumentos de Duet):
 
@@ -76,7 +78,7 @@ integrations/claude-duet/approve.py kill | unkill                 # interruptor
 }
 ```
 
-Variables: `ISYMCP_DUET_PORT` (8733), `ISYMCP_DUET_STATE`, `ISYMCP_DUET_TOKEN_FILE`, `ISYMCP_DUET_REPOS`, `ISYMCP_DUET_READ_TOOLS`, `ISYMCP_DUET_BACKUP_GLOB` (`refs/backup/*/ramas/*`: commits respaldados que `repo_sync` cuenta como archivados).
+Variables: `ISYMCP_DUET_PORT` (8733), `ISYMCP_DUET_STATE`, `ISYMCP_DUET_TOKEN_FILE`, `ISYMCP_DUET_KEYSTORE` (`/etc/isymcp-duet/keys.json`), `ISYMCP_DUET_REPOS`, `ISYMCP_DUET_READ_TOOLS`, `ISYMCP_DUET_BACKUP_GLOB` (`refs/backup/*/ramas/*`: commits respaldados que `repo_sync` cuenta como archivados).
 
 ## Pruebas
 
@@ -96,6 +98,23 @@ isymcp duet stop          # revoca todo y para servidor y túnel (la próxima UR
 ```
 
 Si el túnel ya está vivo se reutiliza, así que la URL del conector de claude.ai no cambia.
+
+### Apikeys (`isymcp duet key`)
+
+Varias apikeys para el header `Authorization: Bearer <key>` (el token legado de `~/.config/isymcp-duet/token` sigue funcionando).
+
+```bash
+sudo isymcp duet key                    # muestra la key activa; crea 'default' si no hay ninguna
+sudo isymcp duet key new [--name N]     # crea otra y la imprime
+sudo isymcp duet key list               # id, nombre, prefijo, creada, estado (sin secretos)
+sudo isymcp duet key show [id|nombre]   # imprime la key en claro
+sudo isymcp duet key revoke <id|nombre> # revocación inmediata, sin reiniciar el servidor
+isymcp duet key status                  # cuántas activas hay (no exige sudo)
+```
+
+- Las keys en claro viven en `/etc/isymcp-duet/keys.json` (0600, root): leerlas o crearlas exige `sudo`.
+- El servidor corre como el usuario y nunca ve la key: solo lee el índice `~/.local/state/isymcp-duet/keys.hashes.json` (sha256, 0600 del usuario), que la CLI reescribe en cada alta o revocación. El servidor lo relee cuando cambia el mtime.
+- `ISYMCP_DUET_KEYSTORE` mueve el keystore root (por defecto `/etc/isymcp-duet/keys.json`).
 
 ## Red de los agentes: solo GitHub
 
