@@ -12,6 +12,7 @@
       Con --open: vive solo en el servidor, sin token; Duet ejecuta sin código mientras dure.
   approve.py grant off            revoca el permiso temporal
   approve.py grant status         muestra si hay permiso y cuánto le queda
+  approve.py yolo on|off|status   modo YOLO persistente (sin caducidad, sin límite de usos, cualquier ruta local)
 """
 from __future__ import annotations
 
@@ -96,6 +97,8 @@ def main(argv: list[str]) -> int:
         print("interruptor apagado")
     elif cmd == "grant":
         return cmd_grant(rest)
+    elif cmd == "yolo":
+        return cmd_yolo(rest)
     else:
         print(__doc__)
         return 2
@@ -127,7 +130,7 @@ def cmd_grant(rest: list[str]) -> int:
         return 2
     if not 0 < hours <= server.GRANT_MAX_HOURS:
         sys.exit(f"horas fuera de rango (0 < h <= {server.GRANT_MAX_HOURS})")
-    uses = server.GRANT_MAX_USES
+    uses = server.GRANT_DEFAULT_USES
     if "--uses" in rest:
         uses = int(rest[rest.index("--uses") + 1])
         if not 0 < uses <= server.GRANT_MAX_USES:
@@ -137,16 +140,38 @@ def cmd_grant(rest: list[str]) -> int:
     server.STATE.mkdir(parents=True, exist_ok=True)
     g = {"hash": server._hash_code(token) if token else None, "open": is_open,
          "expires": time.time() + hours * 3600, "max_uses": uses, "uses": 0, "created": time.time()}
-    server.GRANT_FILE.write_text(json.dumps(g, indent=2))
-    server.GRANT_FILE.chmod(0o600)
+    server._write_grant_atomic(g)
     server.audit("grant_created", hours=hours, max_uses=uses, open=is_open)
-    print(f"Permiso temporal ACTIVO por {hours:g} h, máx. {uses} ejecuciones (codex y agy; mismos repos de repos.txt).")
+    print(f"Permiso temporal ACTIVO por {hours:g} h, máx. {uses} ejecuciones (agente local: edit_file/write_file/run_command + codex/agy; repos de repos.txt).")
     if is_open:
-        print("Modo abierto: Duet ejecuta sin token ni código mientras dure. Revócalo con grant off.")
+        print("Modo abierto: Duet edita y ejecuta código sin token ni código mientras dure. Revócalo con grant off o `isymcp duet off`.")
         return 0
-    print("TOKEN (se muestra una sola vez; pásalo a Duet en el campo grant de exec_request):")
+    print("TOKEN (se muestra una sola vez; pásalo a Duet en el campo grant):")
     print(token)
     return 0
+
+
+def cmd_yolo(rest: list[str]) -> int:
+    sub = rest[0] if rest else "status"
+    if sub == "status":
+        if server.KILL.exists():
+            print("modo yolo: BLOQUEADO (interruptor EXEC_DISABLED activo)")
+        elif server.yolo_enabled():
+            print("modo yolo: ACTIVO (sin caducidad, sin límite de usos, cualquier ruta local)")
+        else:
+            print("modo yolo: apagado")
+        return 0
+    if sub == "on":
+        server.set_yolo(True)
+        print("modo yolo ACTIVO: Duet puede leer/editar/ejecutar en cualquier ruta local sin permiso temporal ni repos.txt.")
+        print("Revócalo con `isymcp duet yolo off` o `isymcp duet off` (interruptor `approve.py kill` siempre prevalece).")
+        return 0
+    if sub == "off":
+        server.set_yolo(False)
+        print("modo yolo apagado")
+        return 0
+    print("uso: approve.py yolo on | off | status")
+    return 2
 
 
 if __name__ == "__main__":

@@ -1,0 +1,193 @@
+# Repo Engine exceptions for ISyMCP.
+#
+# Scope: accept the local-workstation paths already present in this repository's
+# git history, and nothing else.
+#
+# Why: this repository was public on DannyBaanks before the Repo Engine
+# pre-push hook was installed (2026-10-16). Its historical commits embed the
+# author's workstation paths as evidence/scripts. The gate scans the whole
+# outgoing blob (not the diff), so every push was blocked by pre-existing,
+# informational findings that the change itself did not introduce.
+#
+# The findings are accepted narrowly and per-path, following the same pattern
+# as the sibling repos' exceptions files. No measured value, verdict, step
+# count or output byte was altered.
+
+[exceptions]
+documented_local_evidence = [
+  '.repo-engine-exceptions.toml:/home/danny',
+  '.repo-engine-exceptions.toml:/home/danny/development/isyco',
+  '.repo-engine-exceptions.toml:/home/isymcp',
+  '.repo-engine-exceptions.toml:/home/u',
+  '.repo-engine-exceptions.toml:/home/x',
+  '.repo-engine-exceptions.toml:c:/users/runneradmin',
+  '.repo-engine-exceptions.toml:c:\\users\\danny',
+  '.repo-engine-exceptions.toml:c:\\users\\owner',
+  '.repo-engine-exceptions.toml:c:\\users\\private',
+  '.repo-engine-exceptions.toml:c:\development\isyco',
+  '.repo-engine-exceptions.toml:c:\users\runneradmin',
+  '.repo-engine-exceptions.toml:c:\users\x',
+  'GUIA.md:/home/danny',
+  'GUIA.md:/home/danny/development/isyco',
+  'concepts_brief.md:/home/danny',
+  'concepts_brief.md:/home/danny/development/isyco',
+  'docs/EVIDENCE.md:/home/danny',
+  'docs/EVIDENCE.md:/home/danny/development/isyco',
+  'docs/audit/CC-01-ADVERSARIAL.md:/home/danny',
+  'docs/audit/CC-01-ADVERSARIAL.md:/home/danny/development/isyco',
+  'docs/audit/CC-01-PLUGIN.md:/home/danny',
+  'docs/audit/CC-01-PLUGIN.md:/home/danny/development/isyco',
+  'docs/audit/CC-01-VERDICT.md:/home/danny',
+  'docs/audit/CC-01-VERDICT.md:/home/danny/development/isyco',
+  'docs/audit/CC-03-CHATGPT.md:/home/danny',
+  'docs/audit/CC-03-CHATGPT.md:/home/danny/development/isyco',
+  'docs/audit/CC-03-E2E.md:/home/danny',
+  'docs/audit/CC-03-E2E.md:/home/danny/development/isyco',
+  'docs/audit/CC-03-VERDICT.md:/home/danny',
+  'docs/audit/CC-03-VERDICT.md:/home/danny/development/isyco',
+  'docs/audit/CC-04-CONNECTION.md:/home/danny',
+  'docs/audit/CC-04-CONNECTION.md:/home/danny/development/isyco',
+  'docs/audit/CC-04-TRANSPORT.md:/home/danny',
+  'docs/audit/CC-04-TRANSPORT.md:/home/danny/development/isyco',
+  'docs/audit/CC-04-VERDICT.md:/home/danny',
+  'docs/audit/CC-04-VERDICT.md:/home/danny/development/isyco',
+  'docs/audit/CC-05-ATTESTATION.md:/home/danny',
+  'docs/audit/CC-06-AUTHORITY-INTEGRITY.md:/home/danny',
+  'docs/audit/CC-06-AUTHORITY-INTEGRITY.md:/home/danny/development/isyco',
+  'docs/audit/CC-07-CHATGPT-PLUGIN.md:/home/danny',
+  'docs/audit/CC-07-CHATGPT-PLUGIN.md:/home/danny/development/isyco',
+  'docs/audit/CC-08-OPENAI-APPS-SDK.md:/home/danny',
+  'docs/audit/CC-08-OPENAI-APPS-SDK.md:/home/danny/development/isyco',
+  'docs/evidence/audio-channel-comparison-tests-20261009.txt:/home/danny',
+  'docs/evidence/audio-channel-comparison-tests-20261009.txt:/home/danny/development/isyco',
+  'docs/evidence/audio-segment-versioned-tests-20261009.txt:/home/danny',
+  'docs/evidence/audio-segment-versioned-tests-20261009.txt:/home/danny/development/isyco',
+  'docs/evidence/audio-segments-20261009-post-fix-tests.txt:/home/danny',
+  'docs/evidence/audio-segments-20261009-post-fix-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/audio-segments-20261009-verified-tests.txt:/home/danny',
+  'docs/evidence/audio-segments-20261009-verified-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/audio-segments-refined-tests-20261009.txt:/home/danny',
+  'docs/evidence/audio-segments-refined-tests-20261009.txt:/home/danny/development/isyco',
+  'docs/evidence/contact-sheet-20261009-final-tests.txt:/home/danny',
+  'docs/evidence/contact-sheet-20261009-final-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/contact-sheet-20261009-tests.txt:/home/danny',
+  'docs/evidence/contact-sheet-20261009-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/isymcp-doctor-20261016.json:/home/danny',
+  'docs/evidence/isymcp-doctor-20261016.txt:/home/danny',
+  'docs/evidence/local-media-20261009-final-tests.txt:/home/danny',
+  'docs/evidence/local-media-20261009-final-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/local-media-20261009-final2-tests.txt:/home/danny',
+  'docs/evidence/local-media-20261009-final2-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/local-media-20261009-tests.txt:/home/danny',
+  'docs/evidence/local-media-20261009-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/native-mcp-20261010-closure-tests.txt:/home/danny',
+  'docs/evidence/native-mcp-20261010-closure-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/native-mcp-20261010-manifest.json:/home/danny',
+  'docs/evidence/native-tools-20261010-tests.txt:/home/danny',
+  'docs/evidence/native-tools-20261010-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/unified-media-20261009-final-tests.txt:/home/danny',
+  'docs/evidence/unified-media-20261009-final-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/unified-media-20261009-tests.txt:/home/danny',
+  'docs/evidence/unified-media-20261009-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/url-media-20261009-final-tests.txt:/home/danny',
+  'docs/evidence/url-media-20261009-final-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/url-media-20261009-final2-tests.txt:/home/danny',
+  'docs/evidence/url-media-20261009-final2-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/url-media-20261009-tests.txt:/home/danny',
+  'docs/evidence/url-media-20261009-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/web-provider-20261010-manifest.json:/home/danny',
+  'docs/evidence/web-provider-20261010-manifest.json:/home/danny/development/isyco',
+  'docs/evidence/web-provider-20261010-tests.txt:/home/danny',
+  'docs/evidence/web-provider-20261010-tests.txt:/home/danny/development/isyco',
+  'docs/evidence/web-provider-20261011-tests.txt:/home/danny',
+  'docs/evidence/web-provider-20261011-tests.txt:/home/danny/development/isyco',
+  'docs/handoffs/2026-10-09-conversational-web.md:/home/danny',
+  'docs/handoffs/2026-10-09-conversational-web.md:/home/danny/development/isyco',
+  'docs/superpowers/plans/2026-10-09-local-media-preparation.md:/home/danny',
+  'docs/superpowers/plans/2026-10-11-visible-chrome-native-mcp.md:/home/danny',
+  'docs/superpowers/plans/2026-10-11-visible-chrome-native-mcp.md:/home/danny/development/isyco',
+  'docs/superpowers/plans/2026-10-15-isymcp-chat-workspace-views.md:c:\development\isyco',
+  'docs/verification/2026-10-11-visible-host-contract.md:/home/danny',
+  'docs/verification/2026-10-13-active-isymcp-app.md:/home/danny',
+  'docs/verification/2026-10-13-active-isymcp-cli.md:/home/danny',
+  'docs/verification/2026-10-13-visible-foundations.md:/home/danny',
+  'docs/verification/2026-10-14-chrome-access-recovery.md:/home/danny',
+  'docs/verification/2026-10-14-chrome-sandbox.md:/home/danny',
+  'docs/verification/2026-10-14-manual-browser-login.md:/home/danny',
+  'docs/verification/2026-10-14-visible-chrome-blocker.md:/home/danny',
+  'docs/verification/2026-10-23-current-owner-native-record.json:/home/danny',
+  'docs/verification/2026-10-23-current-owner-native-record.json:/home/danny/development/isyco',
+  'goldfish_adversarial_review.md:/home/danny',
+  'goldfish_adversarial_review.md:/home/danny/development/isyco',
+  'implementation_plan.md:/home/danny',
+  'implementation_plan.md:/home/danny/development/isyco',
+  'plugin/README.md:/home/danny',
+  'plugin/README.md:/home/danny/development/isyco',
+  'sandbox/Dockerfile:/home/isymcp',
+  'scripts/probe-active-isymcp-app.ts:/home/danny',
+  'scripts/probe-visible-host.ts:/home/danny',
+  'security_boundary_rfc.md:/home/danny',
+  'security_boundary_rfc.md:/home/danny/development/isyco',
+  'security_test_matrix.md:/home/danny',
+  'security_test_matrix.md:/home/danny/development/isyco',
+  'src/permissions.ts:/home/x',
+  'src/permissions.ts:c:\users\x',
+  'src/platform/docker-sandbox.ts:/home/isymcp',
+  'tests/cc-06-authority-integrity.test.ts:/home/danny',
+  'tests/compute-windows.test.ts:/home/danny',
+  'tests/compute-windows.test.ts:c:\\users\\danny',
+  'tests/doctor-explain.test.ts:/home/danny',
+  'tests/media-error-codes.test.ts:/home/danny',
+  'tests/mission-grant.test.ts:c:/users/runneradmin',
+  'tests/mission-grant.test.ts:c:\users\runneradmin',
+  'tests/permissions.test.ts:/home/u',
+  'tests/sandbox-isolation.test.ts:/home/isymcp',
+  'tests/windows-sandbox.test.ts:c:\\users\\owner',
+  'tests/windows-sandbox.test.ts:c:\\users\\private',]
+
+# Synthetic secret fixtures in historical unit tests and audit docs.
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_mocktoken12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_expired12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_aaaa12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/github-extension.test.ts"
+value = "ghp_bbbb12345678901234567890123456"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "docs/audit/CC-01-ADVERSARIAL.md"
+value = "ghp_111122223333444455556666777788889999"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "docs/audit/CC-04-SECURITY.md"
+value = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/cc-01-adversarial.test.ts"
+value = "ghp_111122223333444455556666777788889999"
+
+[[secret_fixture]]
+rule = "SECRET_001"
+path = "tests/cc-06-authority-integrity.test.ts"
+value = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+
+[[secret_fixture]]
+rule = "SECRET_002"
+path = "tests/sanitization.test.ts"
+value = "sk-abcdefghijklmnopqrstuvwx"
+
