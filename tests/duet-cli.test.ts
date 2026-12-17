@@ -56,6 +56,18 @@ describe("isymcp duet", () => {
   it("DU-04: detecta túnel rápido caducado en Cloudflare", () => {
     expect(tunnelLogExpired("INF Registered tunnel connection connIndex=0")).toBe(false);
     expect(tunnelLogExpired('ERR Register tunnel error from server side error="Unauthorized: Tunnel not found"')).toBe(true);
+    // Log disperso con bytes NUL y líneas viejas de cierre escritas al final por un proceso previo.
+    const sparse =
+      'ERR Connection terminated error="control stream error: Unauthorized: Tunnel not found"\n' +
+      "\0".repeat(16384) +
+      "INF Tunnel server stopped\nINF Metrics server stopped\n";
+    expect(tunnelLogExpired(sparse)).toBe(true);
+    // Si hubo reconexión exitosa después de un error viejo, no está caducado.
+    expect(
+      tunnelLogExpired(
+        'ERR Register tunnel error from server side error="Unauthorized: Tunnel not found"\nINF Registered tunnel connection connIndex=0\n',
+      ),
+    ).toBe(false);
   });
 
   it("DU-05: keystore root + índice de hashes sin secretos", () => {

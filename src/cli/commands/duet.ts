@@ -103,8 +103,11 @@ function tunnelUrl(p: Paths): string | null {
 
 /** Detecta túnel rápido expirado en Cloudflare (proceso vivo pero en bucle "Tunnel not found"). */
 export function tunnelLogExpired(logText: string): boolean {
-  const tail = logText.slice(-4096);
-  return tail.includes("Unauthorized: Tunnel not found");
+  // Ignora huecos NUL (\0) si un proceso anterior escribió al cierre tras truncar el log.
+  const tail = logText.replace(/\0+/g, "").slice(-8192);
+  const errIdx = tail.lastIndexOf("Unauthorized: Tunnel not found");
+  if (errIdx === -1) return false;
+  return errIdx > tail.lastIndexOf("Registered tunnel connection");
 }
 
 function tunnelExpired(p: Paths): boolean {
@@ -138,7 +141,7 @@ async function ensureTunnel(p: Paths): Promise<{ url: string; fresh: boolean }> 
   const live = pidAlive(p.tunnelPid, "cloudflared");
   const old = tunnelUrl(p);
   if (live && old && !tunnelExpired(p)) return { url: old, fresh: false };
-  if (live) stopPid(p.tunnelPid, "cloudflared", "túnel caducado");
+  if (live) await stopAndWait(p.tunnelPid, "cloudflared", "túnel caducado");
   detached("cloudflared", ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${p.port}`], p.tunnelLog, p.tunnelPid);
   for (let i = 0; i < 60; i++) {
     const url = tunnelUrl(p);
@@ -153,10 +156,19 @@ function approve(p: Paths, args: string[]): number {
   return r.status ?? 1;
 }
 
-function stopPid(pidFile: string, needle: string, label: string): void {
+/** Envía SIGTERM y espera a que el proceso salga antes de reutilizar su archivo de log. */
+async function stopAndWait(pidFile: string, needle: string, label: string, waitMs = 3000): Promise<void> {
   const pid = pidAlive(pidFile, needle);
   if (!pid) { console.log(`  ${label}: no estaba corriendo`); return; }
   process.kill(pid, "SIGTERM");
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline && pidAlive(pidFile, needle)) {
+    await Bun.sleep(100);
+  }
+  if (pidAlive(pidFile, needle)) {
+    try { process.kill(pid, "SIGKILL"); } catch { /* ya salió */ }
+    await Bun.sleep(100);
+  }
   console.log(`  ✓ ${label} parado (pid ${pid})`);
 }
 
@@ -408,7 +420,7 @@ export const duetModule: CliModule = {
       throw new Error(`uso: subcomando yolo desconocido '${action}' (usa on | off | status)\n${USAGE}`);
     }
     if (sub === "reload") {
-      stopPid(p.serverPid, "server.py", "servidor");
+      await stopAndWait(p.serverPid, "server.py", "servidor");
       for (let i = 0; i < 20; i++) {
         if (!(await serverUp(p))) break;
         await Bun.sleep(150);
@@ -416,9 +428,11 @@ export const duetModule: CliModule = {
       await ensureServer(p);
       const tpid = pidAlive(p.tunnelPid, "cloudflared");
       const url = tunnelUrl(p);
-      if (tpid && url) {
+      if (tpid && url && !tunnelExpired(p)) {
         console.log(`  túnel intacto: ${url}/mcp (pid ${tpid})`);
         console.log("  (si añadiste herramientas nuevas, refresca el conector en claude.ai para recargar tools/list)");
+      } else if (tpid && url) {
+        console.log(`  túnel CADUCADO en Cloudflare: ${url}/mcp (pid ${tpid}; usa \`isymcp duet on\` para renovar)`);
       } else {
         console.log("  túnel: caído (usa `isymcp duet on` para levantarlo)");
       }
@@ -442,8 +456,8 @@ export const duetModule: CliModule = {
     if (sub === "stop") {
       approve(p, ["yolo", "off"]);
       approve(p, ["grant", "off"]);
-      stopPid(p.tunnelPid, "cloudflared", "túnel");
-      stopPid(p.serverPid, "server.py", "servidor");
+      await stopAndWait(p.tunnelPid, "cloudflared", "túnel");
+      await stopAndWait(p.serverPid, "server.py", "servidor");
       return;
     }
     throw new Error(`uso: subcomando desconocido '${sub}'\n${USAGE}`);
