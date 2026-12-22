@@ -185,6 +185,32 @@ describe("peticiones firmadas", () => {
     expect((await signed(phone, "POST", "/v1/media/import", { url: "file:///etc/passwd" })).status).toBe(400);
   });
 
+  it("PH-12: herramientas: lista cerrada; leer va con la llave read y cambiar pide Face ID", async () => {
+    const list = await (await signed(phone, "GET", "/v1/tools")).json();
+    expect(list.ok).toBe(true);
+    const names = list.tools.map((t: { action: string }) => t.action);
+    expect(names).toContain("monitor.status");
+    expect(names).toContain("shell.exec");
+    expect(names).not.toContain("github.api");
+    expect(list.tools.find((t: { action: string }) => t.action === "shell.exec")).toMatchObject({ risk: "change" });
+    expect(list.tools.find((t: { action: string }) => t.action === "shell.exec").params.find((p: { name: string }) => p.name === "command")).toMatchObject({ required: true, type: "string" });
+
+    const read = await (await signed(phone, "POST", "/v1/tools/call", { action: "errors.recent", arguments: {} })).json();
+    expect(read).toMatchObject({ ok: true, action: "errors.recent" });
+    expect(typeof read.output).toBe("string");
+
+    expect(await (await signed(phone, "POST", "/v1/tools/call", { action: "shell.exec", arguments: { command: "echo hola" } })).json())
+      .toMatchObject({ error: "approve_required" });
+    expect((await signed(phone, "POST", "/v1/tools/call", { action: "github.api", arguments: {} }, { key: "approve" })).status).toBe(400);
+    expect((await signed(phone, "POST", "/v1/tools/call", { action: "SHELL", arguments: {} }, { key: "approve" })).status).toBe(400);
+
+    // Con Face ID tampoco se salta la compuerta de la terminal: sigue cerrada y lo dice.
+    const shell = await (await signed(phone, "POST", "/v1/tools/call", { action: "shell.exec", arguments: { command: "echo hola" } }, { key: "approve" })).json();
+    expect(shell.ok).toBe(false);
+    const { readAudit } = await import("../src/permissions");
+    expect(readAudit(20).some((r) => r.source === "phone" && r.action === "phone tool shell.exec")).toBe(true);
+  });
+
   it("PH-11: revocar corta el acceso", async () => {
     expect(revokeDevice(phone.id)).toBe(true);
     expect(await (await signed(phone, "GET", "/v1/gates")).json()).toMatchObject({ error: "unknown_device" });

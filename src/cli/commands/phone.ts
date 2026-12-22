@@ -31,7 +31,7 @@ async function phoneUp(port: number): Promise<boolean> {
 const USAGE = `uso:
   isymcp phone start|stop|status       API para la app del celular (solo en la IP de Tailscale, :8797)
   isymcp phone serve [--port N]        lo mismo en primer plano
-  isymcp phone pair                    código de un solo uso (5 min) para emparejar la app
+  isymcp phone pair [--no-qr]          código QR y código de un solo uso (5 min) para emparejar la app
   isymcp phone devices                 celulares emparejados
   isymcp phone revoke <device_id>      quitarle el acceso a un celular`;
 
@@ -104,9 +104,17 @@ export const phoneModule: CliModule = {
         return;
       }
       const { code, expires_at } = D.createPairingCode();
+      const { phonePairingLink, terminalQr } = await import("../../phone/qr");
+      const link = phonePairingLink(url, code);
+      if (!rest.includes("--no-qr")) {
+        console.log("  Escanéalo en la app: Tus computadoras > Agregar computadora.\n");
+        console.log(terminalQr(link));
+        console.log("");
+      }
       console.log(`  servidor: ${url}`);
       console.log(`  código:   ${code}    (un solo uso; caduca a las ${new Date(expires_at).toLocaleTimeString()})`);
-      console.log("  En la app: Emparejar > escribe servidor y código > confirma con Face ID.");
+      console.log(`  enlace:   ${link}`);
+      console.log("  Sin cámara: pega el enlace en la app, o escribe servidor y código. Confirma con Face ID.");
       if (!(await phoneUp(port))) console.log("  ojo: la API está parada; arráncala con: isymcp phone start");
       return;
     }

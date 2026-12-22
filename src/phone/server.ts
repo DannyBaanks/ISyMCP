@@ -12,6 +12,9 @@
 //   POST /v1/tasks/<id>/respond [approve]   {summary}
 //   POST /v1/media/import                   {url}  · GET /v1/media/jobs/<job_id>
 //   POST /v1/services/<up|down|monitor-restart> [approve]
+//   GET  /v1/tools                          herramientas que el asistente del celular puede usar (lista cerrada)
+//   POST /v1/tools/call     [read|approve]  {action, arguments}: las que solo leen van con la llave read; las que
+//                                           cambian algo, con la approve (Face ID) y además pasan por sus compuertas
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import {
@@ -19,6 +22,7 @@ import {
   type KeyKind, type PeerIdentity, type SelfUser, type WhoIs,
 } from "./auth";
 import { addDevice, consumePairingCode, getDevice, normalizeCode, touchDevice, type PhoneDevice } from "./devices";
+import { clipToolOutput, listPhoneTools, phoneTool } from "./tools";
 
 type Env = Record<string, string | undefined>;
 
@@ -159,7 +163,7 @@ export function createPhoneApi(deps: PhoneApiDeps = {}) {
       }
     };
 
-    if (m === "GET" && p === "/v1/hello") return json({ ok: true, name: "ISyMCP", api: 1, peer: id.node_name });
+    if (m === "GET" && p === "/v1/hello") return json({ ok: true, name: "ISyMCP", api: 2, features: ["tools"], peer: id.node_name });
 
     if (m === "POST" && p === "/v1/pair") {
       const b = parse();
@@ -178,7 +182,10 @@ export function createPhoneApi(deps: PhoneApiDeps = {}) {
     }
 
     // Todo lo demás va firmado; lo que da permisos o toca servicios, con la llave approve.
-    const needsApprove = m === "POST" && (p === "/v1/grant" || p === "/v1/allow" || p === "/v1/taint/clear" || p.startsWith("/v1/services/") || /^\/v1\/tasks\/[^/]+\/respond$/.test(p));
+    const toolCall = m === "POST" && p === "/v1/tools/call";
+    const calledTool = toolCall ? phoneTool(parse().action) : null;
+    const needsApprove = m === "POST" && (p === "/v1/grant" || p === "/v1/allow" || p === "/v1/taint/clear" || p.startsWith("/v1/services/") || /^\/v1\/tasks\/[^/]+\/respond$/.test(p)
+      || (toolCall && calledTool?.risk !== "read"));
     const auth = await authenticate(req, url, body, id, needsApprove ? "approve" : "read");
     if (auth instanceof Response) return auth;
     const device = auth;
@@ -189,6 +196,20 @@ export function createPhoneApi(deps: PhoneApiDeps = {}) {
       return json({ ok: true, device: { id: device.id, name: device.name }, overview, gates: await gates() });
     }
     if (m === "GET" && p === "/v1/gates") return json({ ok: true, ...(await gates()) });
+
+    if (m === "GET" && p === "/v1/tools") return json({ ok: true, tools: listPhoneTools() });
+    if (toolCall) {
+      const b = parse();
+      if (!calledTool) return fail(400, "unknown_tool", "esa herramienta no está en la lista del celular (GET /v1/tools)");
+      const args = b.arguments && typeof b.arguments === "object" && !Array.isArray(b.arguments) ? b.arguments as Record<string, unknown> : {};
+      const { dispatchIsyMcpAction, gatewayToolPayload } = await import("../mcp/gateway");
+      const { runWithTaintScope } = await import("../taint");
+      // El contenido externo que traiga una llamada contamina solo al celular, no a toda la máquina.
+      const res = await runWithTaintScope(`phone:${device.id}`, () => dispatchIsyMcpAction(calledTool.action, args));
+      if (calledTool.risk !== "read") await audit(device, `tool ${calledTool.action}`, { ok: res.ok });
+      const out = clipToolOutput(gatewayToolPayload(res));
+      return json({ ok: res.ok, action: calledTool.action, output: out.text, truncated: out.truncated, ...(res.ok ? {} : { error: res.error ?? "error sin detalle" }) });
+    }
 
     if (m === "POST" && p === "/v1/grant") {
       const b = parse();
