@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `isymcp duet tunnel [ngrok|cloudflare]`: proveedor del túnel de Duet. ngrok conserva la misma URL entre arranques; Cloudflare sigue siendo el predeterminado. La URL de ngrok solo se da por buena cuando Duet responde en ella.
+- `isymcp duet key [new|list|show|revoke|status]`: apikeys de Duet con keystore root (`/etc/isymcp-duet/keys.json`, 0600, ver/crear exige `sudo`). El servidor nunca ve la key: lee solo el índice de hashes `keys.hashes.json` del STATE y lo relee al cambiar el mtime, así que `revoke` aplica al instante. El token legado (`~/.config/isymcp-duet/token`) sigue valiendo.
 - DeepSeek Harness bundle: the repo itself installs as a DSH plugin (`dsh.bundle.patch`), registering the hub's MCP server with the Host's `mcp-manager` through the bundled Node connector — no `npx`, no `PATH` entry, no npm publish.
 - `isymcp dash`: terminal admin panel (services, permissions, taint, sessions, hub MCPs) with one-key actions; destructive or permission-opening actions ask for `y`.
 - `isymcp status --json`: the same status as one `isymcp-status/1` object; unreadable fields are `null`, it never throws.
