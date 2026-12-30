@@ -86,7 +86,7 @@ describe("isymcp duet", () => {
       const back = loadKeyStore(path);
       expect(back.keys).toHaveLength(1);
       expect(back.keys[0]!.key).toBe(k.key);
-      expect(statSync(path).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
 
       const idx = JSON.parse(hashIndex(back));
       expect(idx.keys[k.id].hash).toBe(k.hash);
