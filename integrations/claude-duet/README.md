@@ -94,10 +94,28 @@ isymcp duet yolo on|off   # modo YOLO persistente (sin caducidad ni repos.txt); 
 isymcp duet reload        # reinicia solo el servidor MCP para cargar cambios sin cambiar la URL del túnel
 isymcp duet status        # permiso, modo YOLO, servidor y URL del conector
 isymcp duet off           # revoca permiso temporal y modo YOLO; servidor y túnel siguen (la URL no cambia)
-isymcp duet stop          # revoca todo y para servidor y túnel (la próxima URL será otra)
+isymcp duet tunnel [ngrok|cloudflare]  # muestra o cambia el proveedor del túnel
+isymcp duet stop          # revoca todo y para servidor y túnel (con cloudflare la próxima URL será otra)
 ```
 
 Si el túnel ya está vivo se reutiliza, así que la URL del conector de claude.ai no cambia.
+
+### Túnel con ngrok (URL fija)
+
+El túnel rápido de Cloudflare estrena URL en cada arranque y a veces tarda minutos en publicarla. Con una cuenta de ngrok la dirección se conserva:
+
+```
+ngrok config add-authtoken <token>   # una sola vez
+isymcp duet tunnel ngrok             # queda guardado en tunnel.json del STATE
+isymcp duet on 2h                    # o yolo on
+```
+
+- Si había un túnel abierto, el cambio abre el nuevo y luego cierra el anterior. Si no lo había, solo guarda la elección.
+- Solo da la URL por buena cuando Duet responde en ella desde Internet.
+- Si tu cuenta tiene un Cloud Endpoint en su dominio (`ERR_NGROK_334`), se conecta por `https://default.internal`.
+- El inspector local de ngrok va apagado para no guardar el Bearer en claro.
+- La dirección es pública y estable: la única barrera es la clave. Cierra con `isymcp duet stop` cuando no lo uses.
+- Para volver: `isymcp duet tunnel cloudflare`.
 
 ### Apikeys (`isymcp duet key`)
 

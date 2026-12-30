@@ -103,6 +103,7 @@ export function help(): void {
   isymcp canary unschedule [--apply]
   isymcp duet on [2h]        Claude Duet: permiso temporal abierto (máx 24h); levanta servidor+túnel si hace falta
   isymcp duet yolo on|off    modo YOLO persistente (sin caducidad, sin límite de usos, cualquier ruta local)
+  isymcp duet tunnel ngrok|cloudflare  proveedor del túnel de Duet (ngrok: URL fija)
   isymcp duet reload         reinicia solo el servidor MCP de Duet sin cambiar la URL del túnel
   isymcp duet off|status|stop revoca permisos | estado y URL del conector | para servidor y túnel
 

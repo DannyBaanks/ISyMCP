@@ -1,7 +1,8 @@
 // src/cli/commands/duet.ts — `isymcp duet on [2h] | off | status | stop`
 //
 // Atajo para integrations/claude-duet: abre el permiso temporal de Duet (`approve.py grant <h> --open`)
-// y, si hace falta, levanta el servidor (loopback) y el túnel rápido de Cloudflare.
+// y, si hace falta, levanta el servidor (loopback) y el túnel: Cloudflare rápido (por defecto) o ngrok
+// (`isymcp duet tunnel ngrok`), que conserva la misma URL entre arranques.
 // El túnel no se toca si ya está vivo: así la URL del conector de claude.ai no cambia.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -21,7 +22,8 @@ const USAGE = [
   "     isymcp duet off                 revoca permiso temporal y modo YOLO (servidor y túnel siguen, la URL no cambia)",
   "     isymcp duet reload              reinicia solo el servidor MCP para cargar cambios (la URL del túnel NO cambia)",
   "     isymcp duet status              permiso, modo YOLO, servidor y URL del túnel",
-  "     isymcp duet stop                revoca permisos y para servidor y túnel (la próxima URL será otra)",
+  "     isymcp duet tunnel [ngrok|cloudflare]  proveedor del túnel; ngrok da una URL fija (requiere su authtoken)",
+  "     isymcp duet stop                revoca permisos y para servidor y túnel (con cloudflare la próxima URL será otra)",
   "     isymcp duet key [new|list|show|revoke|status]  apikeys de Duet (guardar/ver requiere sudo)",
   "                                     key (sin args) = muestra la key activa, creando una si no hay",
 ].join("\n");
@@ -67,6 +69,7 @@ function paths(root: string) {
     dir, state, port,
     serverPid: join(state, "server.pid"), serverLog: join(state, "server.log"),
     tunnelPid: join(state, "cloudflared.pid"), tunnelLog: join(state, "cloudflared.log"),
+    ngrokPid: join(state, "ngrok.pid"), ngrokLog: join(state, "ngrok.log"), tunnelConf: join(state, "tunnel.json"),
     keyHashes: join(state, "keys.hashes.json"),
   };
 }
@@ -137,7 +140,99 @@ async function ensureServer(p: Paths): Promise<void> {
   throw new Error(`el servidor Duet no respondió en :${p.port}; revisa ${p.serverLog}`);
 }
 
-async function ensureTunnel(p: Paths): Promise<{ url: string; fresh: boolean }> {
+type Tunnel = { url: string; fresh: boolean };
+type Provider = "cloudflare" | "ngrok";
+/** Proveedor elegido y última URL pública de ngrok (el log solo muestra la interna si hay Cloud Endpoint). */
+type TunnelConf = { provider: Provider; ngrokUrl?: string };
+
+function tunnelConf(p: Paths): TunnelConf {
+  if (!existsSync(p.tunnelConf)) return { provider: "cloudflare" };
+  let data: Partial<TunnelConf> | null = null;
+  try { data = JSON.parse(readFileSync(p.tunnelConf, "utf8")) as Partial<TunnelConf>; } catch { /* se informa abajo */ }
+  if (data?.provider !== "cloudflare" && data?.provider !== "ngrok") {
+    throw new Error(`configuración de túnel inválida: ${p.tunnelConf} (arréglala con 'isymcp duet tunnel ngrok|cloudflare')`);
+  }
+  return { provider: data.provider, ngrokUrl: typeof data.ngrokUrl === "string" ? data.ngrokUrl : undefined };
+}
+
+function saveTunnelConf(p: Paths, conf: TunnelConf): void {
+  writePrivate(p.tunnelConf, `${JSON.stringify(conf, null, 2)}\n`, invokingIds());
+}
+
+/** Lee el log de `ngrok http`: URL publicada, dirección ya ocupada (ERR_NGROK_334) u otro error. */
+export function parseNgrokLog(text: string): { url?: string; busy?: string; error?: string } {
+  const url = text.match(/msg="started tunnel".*\burl=(https?:\/\/[^\s"]+)/)?.[1];
+  if (url) return { url };
+  const busy = text.match(/The endpoint '(https?:\/\/[^']+)' is already online/)?.[1];
+  if (busy) return { busy };
+  const code = text.match(/ERR_NGROK_\d+/)?.[0];
+  if (!code) return {};
+  const detail = text.split("\n").find((l) => /^ERROR:\s+\S/.test(l))?.replace(/^ERROR:\s+/, "").trim();
+  return { error: detail && !detail.includes(code) ? `${detail} (${code})` : code };
+}
+
+/** ¿Contesta Duet en la URL pública? Sin token responde 401 con su propio JSON. */
+async function publicUp(url: string): Promise<boolean> {
+  try {
+    const r = await fetch(`${url}/mcp`, { method: "POST", body: "{}", signal: AbortSignal.timeout(5000) });
+    return r.status === 401 && (await r.text()).includes('"unauthorized"');
+  } catch {
+    return false;
+  }
+}
+
+async function startNgrok(p: Paths, extra: string[]): Promise<ReturnType<typeof parseNgrokLog>> {
+  // --inspect=false: el inspector local guardaría las peticiones, con el Bearer en claro.
+  detached("ngrok", ["http", String(p.port), ...extra, "--inspect=false", "--log=stdout", "--log-format=logfmt"], p.ngrokLog, p.ngrokPid);
+  for (let i = 0; i < 80; i++) {
+    const seen = parseNgrokLog(readFileSync(p.ngrokLog, "utf8"));
+    if (seen.url || seen.busy || seen.error) return seen;
+    if (i > 4 && !pidAlive(p.ngrokPid, "ngrok")) break;
+    await Bun.sleep(250);
+  }
+  return {};
+}
+
+/** URL viva de ngrok, o null si el proceso no corre. */
+function ngrokUrl(p: Paths): string | null {
+  return pidAlive(p.ngrokPid, "ngrok") ? tunnelConfOrNull(p)?.ngrokUrl ?? null : null;
+}
+
+async function ensureNgrok(p: Paths): Promise<Tunnel> {
+  const live = ngrokUrl(p);
+  if (live) return { url: live, fresh: false };
+  if (pidAlive(p.ngrokPid, "ngrok")) await stopAndWait(p.ngrokPid, "ngrok", "ngrok sin URL");
+  if (!Bun.which("ngrok")) throw new Error("no encuentro ngrok en el PATH (instálalo y ejecuta: ngrok config add-authtoken <token>)");
+  const before = tunnelConfOrNull(p)?.ngrokUrl;
+
+  let seen = await startNgrok(p, []);
+  let url = seen.url;
+  if (seen.busy) {
+    // La cuenta trae un Cloud Endpoint en su dominio: el agente se conecta por el endpoint interno.
+    url = seen.busy;
+    await stopAndWait(p.ngrokPid, "ngrok", "primer intento de ngrok");
+    seen = await startNgrok(p, ["--url", "https://default.internal"]);
+  }
+  const fail = async (why: string): Promise<never> => {
+    if (pidAlive(p.ngrokPid, "ngrok")) await stopAndWait(p.ngrokPid, "ngrok", "ngrok");
+    throw new Error(`${why}; revisa ${p.ngrokLog}`);
+  };
+  if (!url || !seen.url) return fail(`ngrok no abrió el túnel: ${seen.error ?? (seen.busy ? `${seen.busy} ya está en uso` : "sin respuesta en 20 s")}`);
+  for (let i = 0; i < 10; i++) {
+    if (await publicUp(url)) {
+      saveTunnelConf(p, { provider: "ngrok", ngrokUrl: url });
+      return { url, fresh: url !== before };
+    }
+    await Bun.sleep(1000);
+  }
+  return fail(`ngrok arrancó, pero Duet no responde en ${url} (¿otra máquina usa esa dirección, o el Cloud Endpoint no reenvía a https://default.internal?)`);
+}
+
+function tunnelConfOrNull(p: Paths): TunnelConf | null {
+  try { return tunnelConf(p); } catch { return null; }
+}
+
+async function ensureCloudflare(p: Paths): Promise<Tunnel> {
   const live = pidAlive(p.tunnelPid, "cloudflared");
   const old = tunnelUrl(p);
   if (live && old && !tunnelExpired(p)) return { url: old, fresh: false };
@@ -149,6 +244,46 @@ async function ensureTunnel(p: Paths): Promise<{ url: string; fresh: boolean }> 
     await Bun.sleep(500);
   }
   throw new Error(`cloudflared no dio URL en 30 s (¿rate limit 429?); revisa ${p.tunnelLog}`);
+}
+
+function tunnelState(p: Paths): { provider: Provider; tpid: number | null; url: string | null; expired: boolean } {
+  const { provider } = tunnelConf(p);
+  if (provider === "ngrok") return { provider, tpid: pidAlive(p.ngrokPid, "ngrok"), url: ngrokUrl(p), expired: false };
+  const tpid = pidAlive(p.tunnelPid, "cloudflared");
+  return { provider, tpid, url: tunnelUrl(p), expired: tpid ? tunnelExpired(p) : false };
+}
+
+function ensureTunnel(p: Paths): Promise<Tunnel> {
+  return tunnelConf(p).provider === "ngrok" ? ensureNgrok(p) : ensureCloudflare(p);
+}
+
+function printConnector(t: Tunnel): void {
+  console.log(`\n  URL del conector: ${t.url}/mcp`);
+  if (t.fresh) console.log("  ⚠ la URL es NUEVA: pégala en el conector de claude.ai (··· → editar)");
+  else console.log("  (misma URL de antes: no hay que tocar el conector)");
+}
+
+/** Muestra o cambia el proveedor. Si había un túnel abierto, abre el nuevo antes de cerrar el anterior. */
+async function tunnelCmd(p: Paths, target: string | undefined): Promise<void> {
+  if (target === undefined || target === "status") {
+    const conf = tunnelConf(p);
+    console.log(`  proveedor: ${conf.provider}${conf.provider === "ngrok" && conf.ngrokUrl ? ` · ${conf.ngrokUrl}/mcp` : ""}`);
+    return;
+  }
+  if (target !== "ngrok" && target !== "cloudflare") throw new Error(`uso: proveedor desconocido '${target}' (ngrok | cloudflare)\n${USAGE}`);
+  const wasOpen = pidAlive(p.tunnelPid, "cloudflared") || pidAlive(p.ngrokPid, "ngrok");
+  if (!wasOpen) {
+    saveTunnelConf(p, { provider: target, ngrokUrl: tunnelConfOrNull(p)?.ngrokUrl });
+    console.log(`  ✓ proveedor: ${target} (se abrirá con 'isymcp duet on' o 'isymcp duet yolo on')`);
+    return;
+  }
+  await ensureServer(p);
+  const t = target === "ngrok" ? await ensureNgrok(p) : await ensureCloudflare(p);
+  saveTunnelConf(p, { provider: target, ngrokUrl: target === "ngrok" ? t.url : tunnelConfOrNull(p)?.ngrokUrl });
+  if (target === "ngrok") await stopAndWait(p.tunnelPid, "cloudflared", "túnel de cloudflare");
+  else await stopAndWait(p.ngrokPid, "ngrok", "túnel de ngrok");
+  console.log(`  ✓ proveedor: ${target}`);
+  printConnector(t);
 }
 
 function approve(p: Paths, args: string[]): number {
@@ -391,9 +526,11 @@ export const duetModule: CliModule = {
       if (uses !== undefined) grantArgs.push("--uses", uses);
       const rc = approve(p, grantArgs);
       if (rc !== 0) throw new Error(`approve.py grant falló (rc=${rc})`);
-      console.log(`\n  URL del conector: ${t.url}/mcp`);
-      if (t.fresh) console.log("  ⚠ el túnel es NUEVO: pega esta URL en el conector de claude.ai (··· → editar)");
-      else console.log("  (mismo túnel de antes: no hay que tocar el conector)");
+      printConnector(t);
+      return;
+    }
+    if (sub === "tunnel") {
+      await tunnelCmd(p, rest[0]);
       return;
     }
     if (sub === "off") {
@@ -408,9 +545,7 @@ export const duetModule: CliModule = {
         const t = await ensureTunnel(p);
         const rc = approve(p, ["yolo", "on"]);
         if (rc !== 0) throw new Error(`approve.py yolo on falló (rc=${rc})`);
-        console.log(`\n  URL del conector: ${t.url}/mcp`);
-        if (t.fresh) console.log("  ⚠ el túnel es NUEVO: pega esta URL en el conector de claude.ai (··· → editar)");
-        else console.log("  (mismo túnel de antes: no hay que tocar el conector)");
+        printConnector(t);
         return;
       }
       if (action === "off" || action === "status") {
@@ -426,9 +561,8 @@ export const duetModule: CliModule = {
         await Bun.sleep(150);
       }
       await ensureServer(p);
-      const tpid = pidAlive(p.tunnelPid, "cloudflared");
-      const url = tunnelUrl(p);
-      if (tpid && url && !tunnelExpired(p)) {
+      const { tpid, url, expired } = tunnelState(p);
+      if (tpid && url && !expired) {
         console.log(`  túnel intacto: ${url}/mcp (pid ${tpid})`);
         console.log("  (si añadiste herramientas nuevas, refresca el conector en claude.ai para recargar tools/list)");
       } else if (tpid && url) {
@@ -440,11 +574,9 @@ export const duetModule: CliModule = {
     }
     if (sub === "status") {
       const up = await serverUp(p);
-      const tpid = pidAlive(p.tunnelPid, "cloudflared");
-      const url = tunnelUrl(p);
-      const expired = tpid ? tunnelExpired(p) : false;
+      const { provider, tpid, url, expired } = tunnelState(p);
       console.log(`  servidor: ${up ? `arriba en 127.0.0.1:${p.port}` : "caído"}`);
-      console.log(`  túnel:    ${tpid && url ? `${url}/mcp (pid ${tpid}${expired ? ", CADUCADO en Cloudflare: usa 'isymcp duet on' para renovar" : ""})` : "caído"}`);
+      console.log(`  túnel:    ${tpid && url ? `${url}/mcp (${provider}, pid ${tpid}${expired ? ", CADUCADO en Cloudflare: usa 'isymcp duet on' para renovar" : ""})` : `caído (${provider})`}`);
       const keys = countKeys(p);
       if (keys.total) console.log(`  keys:     ${keys.active} activa(s) de ${keys.total} (sudo isymcp duet key list)`);
       process.stdout.write("  ");
@@ -456,7 +588,8 @@ export const duetModule: CliModule = {
     if (sub === "stop") {
       approve(p, ["yolo", "off"]);
       approve(p, ["grant", "off"]);
-      await stopAndWait(p.tunnelPid, "cloudflared", "túnel");
+      await stopAndWait(p.tunnelPid, "cloudflared", "túnel de cloudflare");
+      await stopAndWait(p.ngrokPid, "ngrok", "túnel de ngrok");
       await stopAndWait(p.serverPid, "server.py", "servidor");
       return;
     }
