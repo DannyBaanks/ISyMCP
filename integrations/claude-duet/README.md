@@ -121,4 +121,6 @@ El modo YOLO quita el permiso temporal, no la revisión. Si creas `~/.config/isy
 - `list_repos` muestra `freno_comandos`: `activo`, `sin configurar` o el error.
 - Para quitarlo, borra el archivo y reinicia Duet.
 
-**Límites.** Lee el texto del comando, no aísla el proceso: lo que tu hook no reconozca, pasa. No revisa los agentes que lanza `exec_request` ni otras herramientas de ISyMCP fuera de Duet. Sin configuración no hay freno.
+La misma configuración protege también las otras puertas de ISyMCP que ejecutan comandos: `shell_exec`, `codex_exec`, `codex_write_stdin` (cuando el proceso es una shell), sus variantes por `codex_tool_call` y los trabajos de compute (`src/shell/exec-guard.ts`).
+
+**Límites.** Lee el texto del comando, no aísla el proceso: lo que tu hook no reconozca, pasa. No ve los comandos que ejecutan por su cuenta los agentes que lanza `exec_request`: Codex va con su sandbox `workspace-write`, que protege lo de fuera del repo pero no el repo mismo, y `agy` depende de su propia configuración. Un comando partido en varios `codex_write_stdin` tampoco se reconoce. Sin configuración no hay freno.
