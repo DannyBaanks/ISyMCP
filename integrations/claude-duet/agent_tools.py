@@ -30,6 +30,8 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+import exec_hook
+
 MAX_OUTPUT = 64 * 1024
 MAX_READ_LINES = 1000
 DEFAULT_READ_LINES = 400
@@ -312,7 +314,7 @@ def _kill_process_group(proc: subprocess.Popen, grace_s: float = 1.5) -> None:
 def tool_list_repos(args: dict, repos: list[Path], grant_summary: Callable[[], str], *, yolo: bool = False) -> dict:
     flt = str(args.get("filter") or "").strip().lower()
     matched = [r for r in repos if not flt or flt in r.name.lower() or flt in str(r).lower()]
-    lines = [f"estado_permiso: {grant_summary()}"]
+    lines = [f"estado_permiso: {grant_summary()}", f"freno_comandos: {exec_hook.status()}"]
     if yolo:
         lines.append("nota_yolo: puedes pasar CUALQUIER ruta absoluta en repo/path/cwd (o cualquier nombre bajo ~/Development) sin agregarlo a repos.txt.")
     lines.append(f"repos ({len(matched)}/{len(repos)}):")
@@ -665,6 +667,9 @@ def tool_edit_file(
     target, err = resolve_in_repo(repo, rel, block_git_dir=True, yolo=yolo)
     if err or target is None:
         return _err(err or "ruta inválida")
+    if exec_hook.protects_file(target):
+        audit_fn("rejected", tool="file_write", reason="archivo del freno", client=ctx.get("client"))
+        return _err("rechazado: ese archivo es parte del freno de comandos; edítalo tú desde tu terminal")
     if not target.exists() or target.is_dir():
         return _err(f"archivo no encontrado: {rel}")
 
@@ -744,6 +749,9 @@ def tool_write_file(
     target, err = resolve_in_repo(repo, rel, block_git_dir=True, yolo=yolo)
     if err or target is None:
         return _err(err or "ruta inválida")
+    if exec_hook.protects_file(target):
+        audit_fn("rejected", tool="file_write", reason="archivo del freno", client=ctx.get("client"))
+        return _err("rechazado: ese archivo es parte del freno de comandos; edítalo tú desde tu terminal")
     if target.exists() and target.is_dir():
         return _err(f"es un directorio: {rel}")
     if target.exists() and not overwrite and not append:
@@ -850,6 +858,11 @@ def tool_run_command(
         return _err(err or "cwd inválido")
     if not work_dir.is_dir():
         return _err(f"cwd no es un directorio existente: {sub_cwd}")
+
+    blocked = exec_hook.check_command(command, str(work_dir))
+    if blocked:
+        audit_fn("rejected", tool="run_command", reason=blocked[:300], command=command[:300], client=ctx.get("client"))
+        return _err(f"rechazado por el freno de comandos: {blocked}")
 
     background = bool(args.get("background", False))
     env = scrubbed_env()

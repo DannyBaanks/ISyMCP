@@ -72,6 +72,7 @@ import { registerIsyMcpGateway, registerControlCenterMcpTools } from "./gateway"
 import { registerProcessConsoleTools } from "./process-console-tools";
 import { ISYMCP_AGENT_PROTOCOL_MD } from "../agent-protocol";
 import { executeShellCommand } from "../shell/executor";
+import { checkExecGuard, readsCommandsFromStdin } from "../shell/exec-guard";
 import { spawnAgentTui, spawnAgyTui } from "../tui-launcher";
 import { checkGate, scrubbedEnv } from "../permissions";
 import { adminEnabled, isAdminLabel } from "../admin/state";
@@ -386,6 +387,8 @@ async function runExec(session: CodexSession, command: unknown, cwdArg: unknown,
   if (!workdir || !existsSync(workdir) || !statSync(workdir).isDirectory()) {
     return fail(`cwd fuera del workspace o inexistente: ${String(cwdArg ?? ".")}`, { session: sessionMeta(session) });
   }
+  const blocked = await checkExecGuard(command as string[], workdir);
+  if (blocked) return fail(blocked, { executed: false, session: sessionMeta(session) });
   const launch = admin ? { argv: command as string[], backend: "none" as const, env: scrubbedEnv(process.env) }
     : sandboxPlan(session, workdir, command as string[]);
   if (!launch) {
@@ -651,6 +654,10 @@ async function runWriteStdin(session: CodexSession, input: Record<string, unknow
   }
   if (rec.stdinClosed && !signal && data.length > 0) {
     return fail("el stdin ya esta cerrado", { exec_id: id, session: sessionMeta(session) });
+  }
+  if (data && readsCommandsFromStdin(rec.command)) {
+    const blocked = await checkExecGuard(data, rec.cwd);
+    if (blocked) return fail(blocked, { executed: false, exec_id: id, session: sessionMeta(session) });
   }
   const out = await stdinWrite(rec, data, {
     close: input.close_stdin === true,

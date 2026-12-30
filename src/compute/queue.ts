@@ -8,6 +8,7 @@ import { bridgeHome } from "../codex-sessions";
 import { hostCapacity, LinkError, type LinkPeer } from "../link/crypto";
 import type { ComputeRpcHandler } from "../link/server";
 import { stopProcessTree } from "../platform/process";
+import { checkExecGuard } from "../shell/exec-guard";
 import { getComputeExecutor, readHostGpuTelemetry, resolveComputeTarget } from "./executor";
 import type {
   ComputeJobRecord,
@@ -633,6 +634,9 @@ export class ComputeQueue {
     };
 
     try {
+      const blocked = await checkExecGuard(rec.argv?.length ? rec.argv : (rec.command ?? ""), rec.cwd);
+      if (rec.status !== "queued") return; // cancelado mientras se consultaba el freno
+      if (blocked) throw new Error(blocked);
       const exec = await getComputeExecutor(rec.target);
       if (!exec) throw new Error(`executor_missing:${rec.target}`);
 
@@ -786,6 +790,11 @@ export class ComputeQueue {
     if (handle) {
       await handle.cancel();
       await handle.done;
+    } else if (rec.status === "queued") {
+      // Ya salió de la cola pero launch() aún no lo arrancó.
+      rec.status = "killed";
+      rec.finished_at = new Date().toISOString();
+      this.saveMeta(rec);
     }
     return { job_id: rec.job_id, status: rec.status };
   }

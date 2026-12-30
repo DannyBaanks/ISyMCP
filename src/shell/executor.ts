@@ -6,6 +6,7 @@ import { isAbsolute, resolve } from "node:path";
 import { stopProcessTree } from "../platform/process";
 import { checkGate, runWithOperatorAuthorization, scrubbedEnv } from "../permissions";
 import { currentTaintScope } from "../taint";
+import { checkExecGuard } from "./exec-guard";
 
 //
 // Autorización de shell en el host (fail-closed), ver src/permissions.ts:
@@ -234,6 +235,24 @@ export async function executeShellCommand(options: ShellExecOptions): Promise<Sh
         error: `bash: cd: ${target}: No existe el directorio`,
       };
     }
+  }
+
+  const blocked = await checkExecGuard(rawCommand, effectiveCwd);
+  if (blocked) {
+    return {
+      ok: false,
+      command: rawCommand,
+      cwd: effectiveCwd,
+      requested_cwd: requestedCwd,
+      effective_cwd: null,
+      executed: false,
+      exit_code: 1,
+      stdout: "",
+      stderr: "",
+      duration_ms: Date.now() - started,
+      timed_out: false,
+      error: blocked,
+    };
   }
 
   // 3. Ejecutar comando general en bash/cmd según plataforma

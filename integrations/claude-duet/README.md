@@ -49,6 +49,7 @@ Las herramientas de lectura funcionan con el token Bearer dentro de `repos.txt` 
 En **modo YOLO** (`isymcp duet yolo on`):
 - No hay caducidad ni límite de usos mientras no lo apagues (`isymcp duet yolo off` o `isymcp duet off`).
 - No necesitas añadir carpetas a `repos.txt`: Duet puede pasar cualquier ruta absoluta (o nombre bajo `~/Development`) e incluso omitir `repo` cuando `path`/`cwd` es absoluto.
+- Si declaras un [freno de comandos](#freno-de-comandos), también se aplica aquí.
 - El Bearer token, el interruptor `EXEC_DISABLED`, el saneo de secretos en el entorno y la auditoría en `audit.jsonl` siguen activos.
 
 ```bash
@@ -105,3 +106,21 @@ salir a `github.com` y `api.github.com` a través del proxy de Codex. Cualquier 
 responde "not on the allowlist" y las conexiones directas (sin proxy) fallan con
 `Network is unreachable`. Las credenciales son las de `gh` del operador: lo que el agente publique
 queda en esa cuenta de GitHub.
+
+## Freno de comandos
+
+El modo YOLO quita el permiso temporal, no la revisión. Si creas `~/.config/isymcp-duet/exec-hook.json`, Duet consulta ese programa antes de cada `run_command`, con o sin YOLO:
+
+```json
+{"argv": ["/usr/bin/python3", "/ruta/absoluta/al/hook.py"], "timeout": 5}
+```
+
+- Usa el protocolo de los hooks `PreToolUse` de Claude Code, así que puedes reutilizar el mismo script.
+- Si el programa falla, tarda demasiado o responde algo que Duet no entiende, el comando **no se ejecuta**.
+- `edit_file` y `write_file` no pueden modificar la configuración ni los archivos citados en `argv`.
+- `list_repos` muestra `freno_comandos`: `activo`, `sin configurar` o el error.
+- Para quitarlo, borra el archivo y reinicia Duet.
+
+La misma configuración protege también las otras puertas de ISyMCP que ejecutan comandos: `shell_exec`, `codex_exec`, `codex_write_stdin` (cuando el proceso es una shell), sus variantes por `codex_tool_call` y los trabajos de compute (`src/shell/exec-guard.ts`).
+
+**Límites.** Lee el texto del comando, no aísla el proceso: lo que tu hook no reconozca, pasa. No ve los comandos que ejecutan por su cuenta los agentes que lanza `exec_request`: Codex va con su sandbox `workspace-write`, que protege lo de fuera del repo pero no el repo mismo, y `agy` depende de su propia configuración. Un comando partido en varios `codex_write_stdin` tampoco se reconoce. Sin configuración no hay freno.
