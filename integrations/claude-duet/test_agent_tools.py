@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_tools  # noqa: E402
 import approve  # noqa: E402
+import exec_hook  # noqa: E402
 import server  # noqa: E402
 
 
@@ -61,9 +62,12 @@ class LocalAgentToolsTest(unittest.TestCase):
         server.GRANT_FILE = self.state / "grant.json"
         server.YOLO_FILE = self.state / "yolo.json"
         server.REPOS_FILE = self.repos_file
+        self._saved_hook = (exec_hook.CONFIG, exec_hook._seen)
+        exec_hook.CONFIG, exec_hook._seen = self.root / "exec-hook.json", False
         self.ctx = {"client": {"ip": "127.0.0.1", "ua": "unittest"}}
 
     def tearDown(self) -> None:
+        exec_hook.CONFIG, exec_hook._seen = self._saved_hook
         for k, v in self._saved.items():
             setattr(server, k, v)
         self._tmp.cleanup()
