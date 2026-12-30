@@ -60,7 +60,7 @@ describe.skipIf(process.platform !== "linux")("isymcp duet tunnel", () => {
     duet.stop(true);
     edge.stop(true);
     rmSync(dir, { recursive: true, force: true });
-  });
+  }, 20000);
 
   it("DN-02: sin túnel abierto solo guarda la elección; por defecto es cloudflare", async () => {
     expect((await cli("tunnel")).out).toContain("proveedor: cloudflare");
