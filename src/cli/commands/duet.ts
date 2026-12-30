@@ -210,7 +210,7 @@ async function ensureNgrok(p: Paths): Promise<Tunnel> {
   if (seen.busy) {
     // La cuenta trae un Cloud Endpoint en su dominio: el agente se conecta por el endpoint interno.
     url = seen.busy;
-    await stopAndWait(p.ngrokPid, "ngrok", "primer intento de ngrok");
+    if (pidAlive(p.ngrokPid, "ngrok")) await stopAndWait(p.ngrokPid, "ngrok", "primer intento de ngrok");
     seen = await startNgrok(p, ["--url", "https://default.internal"]);
   }
   const fail = async (why: string): Promise<never> => {
